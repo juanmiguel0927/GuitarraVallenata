@@ -20,7 +20,10 @@
         <img src="ICO.gif" alt="Guitarra Vallenata" class="intro-logo">
         <h2 class="intro-title">Guitarra Vallenata</h2>
         <p class="intro-subtitle">Partituras, tablaturas, punteos y aires vallenatos.</p>
-        <p class="intro-credit">Creado por <strong>Juan Miguel Ríos Redondo</strong> y <strong>Adrian Caro Herrera</strong></p>
+        <div class="intro-credit flex flex-col items-center text-center space-y-0.5">
+            <strong>Juan Miguel Ríos Redondo</strong>
+            <strong>Adrian Caro Herrera</strong>
+        </div>
         <div class="intro-progress-track">
             <div class="intro-progress-bar"></div>
         </div>
@@ -35,9 +38,11 @@
             <p class="text-sm sm:text-base font-medium theme-muted italic">
                 Partituras, tablaturas, punteos y aires vallenatos.
             </p>
-            <p class="text-xs sm:text-sm theme-subtle">
-                Creado por <strong>Juan Miguel Ríos Redondo</strong> y <strong>Adrian Caro Herrera</strong>
-            </p>
+            <div class="text-xs sm:text-sm theme-subtle flex flex-col items-center text-center leading-snug">
+                <span>Creado por</span>
+                <strong>Juan Miguel Ríos Redondo</strong>
+                <strong>Adrian Caro Herrera</strong>
+            </div>
             <div id="header-actions-bar" class="flex flex-wrap justify-center gap-2 pt-1 no-print">
                 <button id="guided-mode-header-btn" class="btn btn-primary btn-compact">🎓 Práctica Guiada</button>
                 <button id="tuner-btn" class="btn btn-secondary btn-compact">🎚️ Afinador</button>
@@ -172,6 +177,13 @@
                                 <option value="electric">⚡ Eléctrica Vallenata</option>
                             </select>
                         </div>
+                        <div class="col-span-2">
+                            <label for="score-layout-selector" class="text-xs font-semibold theme-muted block mb-1">Vista de Partitura</label>
+                            <select id="score-layout-selector" class="w-full p-2 text-sm">
+                                <option value="page">📄 Sin Scroll (Paginado)</option>
+                                <option value="list">📜 Lista Completa</option>
+                            </select>
+                        </div>
                     </div>
 
                     <!-- Metrónomo y Tempo -->
@@ -250,8 +262,11 @@
           </aside>
         </div>
 
-        <footer class="text-center mt-8 pb-4 theme-subtle text-xs">
-            &copy; <span id="copyright-year"></span> Juan Miguel Ríos Redondo y Adrian Caro Herrera · Guitarra Vallenata. Todos los derechos reservados.
+        <footer class="text-center mt-8 pb-4 theme-subtle text-xs flex flex-col items-center space-y-0.5 leading-snug">
+            <div>&copy; <span id="copyright-year"></span> Guitarra Vallenata</div>
+            <div class="font-semibold">Juan Miguel Ríos Redondo</div>
+            <div class="font-semibold">Adrian Caro Herrera</div>
+            <div>Todos los derechos reservados.</div>
         </footer>
     </div>
 

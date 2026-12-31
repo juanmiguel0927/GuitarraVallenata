@@ -205,6 +205,15 @@ async function initGvApp() {
 
     document.getElementById('synth-sound')?.addEventListener('change', e => setGvGuitarPreset(e.target.value));
 
+    const layoutSel = document.getElementById('score-layout-selector');
+    if (layoutSel) {
+        layoutSel.value = gvState.scoreLayout || 'page';
+        document.body.classList.toggle('gv-layout-page', gvState.scoreLayout === 'page');
+        layoutSel.addEventListener('change', e => {
+            if (typeof setScoreLayoutMode === 'function') setScoreLayoutMode(e.target.value);
+        });
+    }
+
     const tempoSlider = document.getElementById('tempo-slider');
     const tempoDisp = document.getElementById('tempo-display');
     tempoSlider?.addEventListener('input', e => {

@@ -187,6 +187,15 @@ function releaseGvWakeLock() {
     } catch (_) {}
 }
 
+function setScoreLayoutMode(mode) {
+    gvState.scoreLayout = mode === 'list' ? 'list' : 'page';
+    document.body.classList.toggle('gv-layout-page', gvState.scoreLayout === 'page');
+    try { localStorage.setItem('gvScoreLayout', gvState.scoreLayout); } catch (_) {}
+    const sel = document.getElementById('score-layout-selector');
+    if (sel && sel.value !== gvState.scoreLayout) sel.value = gvState.scoreLayout;
+    if (gvState.activeTab === 'repertoire') renderRepertoireView();
+}
+
 function setMobilePlayFullscreen(active) {
     const isSmall = typeof window !== 'undefined' && window.innerWidth < 1024;
     const on = Boolean(active && isSmall);
@@ -600,6 +609,7 @@ function updateStickyPlaybackBar() {
 
             <div class="flex items-center gap-1 shrink-0">
                 <button id="toggle-guide-btn" type="button" class="pill-toggle-btn text-[10px] px-1.5 py-0.5 ${gvState.muteGuide ? '' : 'active'}" title="${gvState.muteGuide ? 'Activar guitarra guía' : 'Silenciar guitarra guía (Modo Solo Pista)'}">${gvState.muteGuide ? '🔇 Pista' : '🔊 Guía'}</button>
+                <button id="toggle-layout-bar-btn" type="button" class="pill-toggle-btn text-[10px] px-1.5 py-0.5 ${gvState.scoreLayout === 'page' ? 'active' : ''}" title="Cambiar entre Sin Scroll y Lista Completa">${gvState.scoreLayout === 'page' ? '📄' : '📜'}</button>
                 <button id="score-zoom-out" type="button" class="btn btn-secondary btn-compact px-1.5 py-1 text-[11px]" title="Alejar partitura">🔍−</button>
                 <span class="font-mono text-[10px] font-bold theme-heading w-7 text-center">${gvState.scoreZoom}%</span>
                 <button id="score-zoom-in" type="button" class="btn btn-secondary btn-compact px-1.5 py-1 text-[11px]" title="Acercar partitura">🔍+</button>
@@ -642,6 +652,9 @@ function updateStickyPlaybackBar() {
     bar.querySelector('#toggle-guide-btn')?.addEventListener('click', () => {
         gvState.muteGuide = !gvState.muteGuide;
         updateStickyPlaybackBar();
+    });
+    bar.querySelector('#toggle-layout-bar-btn')?.addEventListener('click', () => {
+        setScoreLayoutMode(gvState.scoreLayout === 'page' ? 'list' : 'page');
     });
     bar.querySelector('#toggle-fb-btn')?.addEventListener('click', toggleShowFretboard);
     bar.querySelector('#pin-fb-btn')?.addEventListener('click', togglePinFretboard);
@@ -944,6 +957,7 @@ function renderRepertoireView() {
         gvState.atrilMode = !gvState.atrilMode;
         if (gvState.atrilMode) gvState.songControlsOpen = false;
         document.body.classList.toggle('gv-atril-mode', gvState.atrilMode);
+        document.body.classList.toggle('gv-layout-page', gvState.scoreLayout === 'page');
         renderRepertoireView();
     });
     root.querySelector('#song-sync-bajo')?.addEventListener('click', () => { gvState.syncBajo = !gvState.syncBajo; renderRepertoireView(); });
@@ -1015,18 +1029,8 @@ function renderRepertoireView() {
         });
     });
 
-    root.querySelector('#layout-page-btn')?.addEventListener('click', () => {
-        gvState.scoreLayout = 'page';
-        document.body.classList.add('gv-layout-page');
-        try { localStorage.setItem('gvScoreLayout', 'page'); } catch (_) {}
-        renderRepertoireView();
-    });
-    root.querySelector('#layout-list-btn')?.addEventListener('click', () => {
-        gvState.scoreLayout = 'list';
-        document.body.classList.remove('gv-layout-page');
-        try { localStorage.setItem('gvScoreLayout', 'list'); } catch (_) {}
-        renderRepertoireView();
-    });
+    root.querySelector('#layout-page-btn')?.addEventListener('click', () => setScoreLayoutMode('page'));
+    root.querySelector('#layout-list-btn')?.addEventListener('click', () => setScoreLayoutMode('list'));
     root.querySelector('#pager-prev-btn')?.addEventListener('click', () => {
         const rng = getVisibleBarRange(song);
         gvState.activeMeasureIdx = Math.max(rng.secStart, rng.start - rng.perPage);
