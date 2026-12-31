@@ -15,6 +15,7 @@ const gvState = {
     pinFretboard: (() => { try { return localStorage.getItem('gvPinFretboard') === 'true'; } catch (_) { return false; } })(),
     catalogOpen: false,      // Collapsed by default so the score & fretboard are IMMEDIATELY visible!
     songControlsOpen: false, // Collapsed by default on mobile so fretboard + score show immediately!
+    muteGuide: false,        // true = silencia guitarra puntera (Modo Solo Pista)
     syncBajo: true,          // Bajo adaptado a la armonía del tema/XML
     syncMarcante: false,     // Guitarra marcante adaptada a la armonía
     syncCaja: false,         // Caja vallenata sincronizada
@@ -167,14 +168,46 @@ let gvVisualRafId = null;
 let gvVisualQueue = [];
 let gvBeatQueue = [];
 
+let gvWakeLockSentinel = null;
+
+async function requestGvWakeLock() {
+    try {
+        if (navigator.wakeLock && typeof navigator.wakeLock.request === 'function') {
+            gvWakeLockSentinel = await navigator.wakeLock.request('screen');
+        }
+    } catch (_) {}
+}
+
+function releaseGvWakeLock() {
+    try {
+        if (gvWakeLockSentinel) {
+            gvWakeLockSentinel.release().catch(() => {});
+            gvWakeLockSentinel = null;
+        }
+    } catch (_) {}
+}
+
+function setMobilePlayFullscreen(active) {
+    const isSmall = typeof window !== 'undefined' && window.innerWidth < 1024;
+    const on = Boolean(active && isSmall);
+    document.body.classList.toggle('gv-mobile-playing', on);
+    if (on) {
+        window.scrollTo({ top: 0, behavior: 'instant' in window ? 'instant' : 'auto' });
+    }
+}
+
 function stopSongPlayback() {
     gvSongPlaying = false;
+    setMobilePlayFullscreen(false);
+    releaseGvWakeLock();
     if (gvSongTimerId) { clearTimeout(gvSongTimerId); gvSongTimerId = null; }
     if (gvSchedulerInterval) { clearInterval(gvSchedulerInterval); gvSchedulerInterval = null; }
     if (gvVisualRafId) { cancelAnimationFrame(gvVisualRafId); gvVisualRafId = null; }
     gvVisualQueue = [];
     gvBeatQueue = [];
     if (typeof stopAllScheduledAudioNodes === 'function') stopAllScheduledAudioNodes();
+    const cbEl = document.getElementById('fb-bar-chord-beat');
+    if (cbEl) cbEl.classList.add('hidden');
     updatePlaybackButtonsUI();
     updateVisualBeatCounter(0, 4);
 }
@@ -284,15 +317,10 @@ function playSongFromMeasure(startBarIdx = gvState.activeMeasureIdx) {
         stopSongPlayback();
 
         gvSongPlaying = true;
+        setMobilePlayFullscreen(true);
+        requestGvWakeLock();
         updatePlaybackButtonsUI();
         gvAwardXP(10, 'song', song.id);
-
-        // Automatically ensure the score + fretboard are in view when Play is pressed!
-        const focusTarget = (gvState.showFretboard && document.getElementById('song-live-fretboard'))
-            || document.getElementById('song-score-container');
-        if (focusTarget && typeof focusTarget.scrollIntoView === 'function') {
-            focusTarget.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-        }
 
         const mainTrack = song.tracks[gvState.selectedTrackIdx] || song.tracks[0];
         const range = getVisibleBarRange(song);
@@ -354,14 +382,16 @@ function playSongFromMeasure(startBarIdx = gvState.activeMeasureIdx) {
                 });
             }
 
-            // Visual beat cues
+            // Visual beat cues (includes chord symbol for compact fullscreen badge)
             const numBeats = m.b || 4;
+            const chordDisp = formatChordDisplay(chordSym, window.gvNamingMode);
             for (let b = 0; b < numBeats; b++) {
                 gvBeatQueue.push({
                     t: barStartT + b * (barSec / numBeats),
                     beat: b + 1,
                     total: numBeats,
-                    label: `${song.title} · c.${m.n} (${formatChordDisplay(chordSym, window.gvNamingMode)})`
+                    chord: chordDisp,
+                    label: `${song.title} · c.${m.n} (${chordDisp})`
                 });
             }
 
@@ -379,14 +409,17 @@ function playSongFromMeasure(startBarIdx = gvState.activeMeasureIdx) {
 
                 cols.forEach((col, cIdx) => {
                     const noteT = barStartT + col.t * secPerBeat;
-                    col.notes.forEach(n => {
-                        if (n.r || n.te) return;
-                        if (typeof n.m === 'number') {
-                            const tieBonus = n.ts ? (n.d || 1) : 0;
-                            const durSec = Math.max(0.28, ((n.d || 0.5) + tieBonus) * secPerBeat * 1.15);
-                            playGuitarMidiNote(n.m + gvState.transpose, durSec, isMain ? 0.88 : 0.55, 0, null, noteT);
-                        }
-                    });
+                    // Respect Modo Sin Guía (silences lead guitar so user can play over backing!)
+                    if (!(isMain && gvState.muteGuide)) {
+                        col.notes.forEach(n => {
+                            if (n.r || n.te) return;
+                            if (typeof n.m === 'number') {
+                                const tieBonus = n.ts ? (n.d || 1) : 0;
+                                const durSec = Math.max(0.28, ((n.d || 0.5) + tieBonus) * secPerBeat * 1.15);
+                                playGuitarMidiNote(n.m + gvState.transpose, durSec, isMain ? 0.88 : 0.55, 0, null, noteT);
+                            }
+                        });
+                    }
                     if (isMain) {
                         gvVisualQueue.push({ t: noteT, mIdx: curBar, cIdx });
                     }
@@ -458,6 +491,11 @@ function playSongFromMeasure(startBarIdx = gvState.activeMeasureIdx) {
             }
             if (latestBeat) {
                 updateVisualBeatCounter(latestBeat.beat, latestBeat.total, latestBeat.label);
+                const cbEl = document.getElementById('fb-bar-chord-beat');
+                if (cbEl) {
+                    cbEl.classList.remove('hidden');
+                    cbEl.textContent = latestBeat.chord ? `${latestBeat.chord} · ${latestBeat.beat}` : `● ${latestBeat.beat}`;
+                }
             }
 
             gvVisualRafId = requestAnimationFrame(visualLoop);
@@ -556,13 +594,15 @@ function updateStickyPlaybackBar() {
                 <button id="free-bar-prev-btn" type="button" class="btn btn-secondary btn-compact px-1.5 py-1 text-xs" title="Nota anterior (←)">←</button>
                 <button id="free-bar-next-btn" type="button" class="btn btn-secondary btn-compact px-1.5 py-1 text-xs" title="Nota siguiente (→)">→</button>
                 <span id="fb-bar-pos" class="text-[11px] font-bold theme-heading whitespace-nowrap">${loopLabel}</span>
+                <span id="fb-bar-chord-beat" class="hidden px-1.5 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-500/20 text-amber-700 dark:text-amber-300 whitespace-nowrap"></span>
             </div>
 
             <div class="flex items-center gap-1 shrink-0">
+                <button id="toggle-guide-btn" type="button" class="pill-toggle-btn text-[10px] px-1.5 py-0.5 ${gvState.muteGuide ? '' : 'active'}" title="${gvState.muteGuide ? 'Activar guitarra guía' : 'Silenciar guitarra guía (Modo Solo Pista)'}">${gvState.muteGuide ? '🔇 Pista' : '🔊 Guía'}</button>
                 <button id="score-zoom-out" type="button" class="btn btn-secondary btn-compact px-1.5 py-1 text-[11px]" title="Alejar partitura">🔍−</button>
                 <span class="font-mono text-[10px] font-bold theme-heading w-7 text-center">${gvState.scoreZoom}%</span>
                 <button id="score-zoom-in" type="button" class="btn btn-secondary btn-compact px-1.5 py-1 text-[11px]" title="Acercar partitura">🔍+</button>
-                <button id="toggle-fb-btn" type="button" class="pill-toggle-btn text-[11px] px-2 py-0.5 ${gvState.showFretboard ? 'active' : ''}" title="Mostrar u ocultar diapasón">🎸</button>
+                <button id="toggle-fb-btn" type="button" class="pill-toggle-btn text-[11px] px-1.5 py-0.5 ${gvState.showFretboard ? 'active' : ''}" title="Mostrar u ocultar diapasón">🎸</button>
                 ${showPinBtn ? `<button id="pin-fb-btn" type="button" class="pill-toggle-btn text-[11px] px-1.5 py-0.5 ${gvState.pinFretboard ? 'active' : ''}" title="Fijar diapasón al bajar">📌</button>` : ''}
             </div>
         </div>
@@ -598,6 +638,10 @@ function updateStickyPlaybackBar() {
     bar.querySelector('#free-bar-next-btn')?.addEventListener('click', () => stepSongNote(1));
     bar.querySelector('#score-zoom-out')?.addEventListener('click', () => setScoreZoom(gvState.scoreZoom - 10));
     bar.querySelector('#score-zoom-in')?.addEventListener('click', () => setScoreZoom(gvState.scoreZoom + 10));
+    bar.querySelector('#toggle-guide-btn')?.addEventListener('click', () => {
+        gvState.muteGuide = !gvState.muteGuide;
+        updateStickyPlaybackBar();
+    });
     bar.querySelector('#toggle-fb-btn')?.addEventListener('click', toggleShowFretboard);
     bar.querySelector('#pin-fb-btn')?.addEventListener('click', togglePinFretboard);
     bar.querySelectorAll('[data-speed]').forEach(btn => {
@@ -795,7 +839,7 @@ function renderRepertoireView() {
             <div id="song-live-fretboard" class="p-1.5 sm:p-2 rounded-xl border theme-border bg-slate-500/5 ${gvState.showFretboard ? '' : 'hidden'} ${gvState.showFretboard && gvState.pinFretboard && gvState.scoreLayout === 'list' ? 'gv-fretboard-pinned' : ''}"></div>
 
             <!-- Barra de Paginación Sin Scroll Vertical (Predeterminada) / Toggle Lista Completa -->
-            <div class="flex flex-wrap items-center justify-between gap-2 text-xs pt-1">
+            <div id="song-layout-toolbar" class="flex flex-wrap items-center justify-between gap-2 text-xs pt-1">
                 <div class="flex items-center gap-1.5">
                     <button id="layout-page-btn" type="button" class="pill-toggle-btn ${gvState.scoreLayout === 'page' ? 'active' : ''}">📄 Sin Scroll</button>
                     <button id="layout-list-btn" type="button" class="pill-toggle-btn ${gvState.scoreLayout === 'list' ? 'active' : ''}">📜 Lista Completa</button>
@@ -1001,6 +1045,35 @@ function renderRepertoireView() {
     renderScoreOnly(song);
     updateFretboardForColumn(song, gvState.activeMeasureIdx, gvState.stepColIdx);
     updateStickyPlaybackBar();
+
+    // Swipe Left / Right touch gestures on the score container for effortless page turning on phone/tablet!
+    const scoreBox = root.querySelector('#song-score-container');
+    if (scoreBox && !scoreBox.dataset.swipeBound) {
+        scoreBox.dataset.swipeBound = '1';
+        let touchStartX = 0, touchStartY = 0;
+        scoreBox.addEventListener('touchstart', e => {
+            if (!e.touches || !e.touches[0]) return;
+            touchStartX = e.touches[0].clientX;
+            touchStartY = e.touches[0].clientY;
+        }, { passive: true });
+        scoreBox.addEventListener('touchend', e => {
+            if (gvState.scoreLayout !== 'page' || !e.changedTouches || !e.changedTouches[0]) return;
+            const dx = e.changedTouches[0].clientX - touchStartX;
+            const dy = e.changedTouches[0].clientY - touchStartY;
+            if (Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+                const curSong = getActiveSong();
+                if (!curSong) return;
+                const rng = getVisibleBarRange(curSong);
+                gvState.activeMeasureIdx = dx < 0
+                    ? Math.min(rng.secEnd, rng.start + rng.perPage)
+                    : Math.max(rng.secStart, rng.start - rng.perPage);
+                gvState.stepColIdx = 0;
+                renderScoreOnly(curSong);
+                updateFretboardForColumn(curSong, gvState.activeMeasureIdx, 0);
+                updateStickyPlaybackBar();
+            }
+        }, { passive: true });
+    }
 }
 
 // --- 2. VISTA RITMOS Y ACORDES VALLENATOS ---

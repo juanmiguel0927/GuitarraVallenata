@@ -41,16 +41,9 @@ function renderGuitarFretboard(container, opts = {}) {
         title = 'Diapasón de Guitarra (toca cualquier traste para escuchar)'
     } = opts;
 
-    // Auto-calculate visible fret range so active notes are always centered and clearly visible
+    // Fixed uniform fret range (0–15) so the fretboard NEVER jumps in size between measures!
     let minFret = typeof reqMin === 'number' ? reqMin : 0;
     let maxFret = typeof reqMax === 'number' ? reqMax : 15;
-    if (reqMin === undefined && reqMax === undefined && activePositions.length) {
-        const frets = activePositions.map(p => p.f).filter(f => typeof f === 'number');
-        const hi = Math.max(...frets, 5);
-        const lo = Math.min(...frets, 0);
-        minFret = lo <= 2 ? 0 : Math.max(0, lo - 2);
-        maxFret = Math.max(minFret + 12, Math.min(20, hi + 3));
-    }
 
     const showNut = minFret === 0;
     const startFret = showNut ? 1 : minFret;

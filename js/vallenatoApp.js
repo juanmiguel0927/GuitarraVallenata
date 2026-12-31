@@ -325,6 +325,22 @@ async function initGvApp() {
         }
     });
 
+    // Re-acquire Wake Lock if returning to tab during playback & re-layout score on phone rotation
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && gvSongPlaying && typeof requestGvWakeLock === 'function') {
+            requestGvWakeLock();
+        }
+    });
+    let resizeTimer = null;
+    window.addEventListener('resize', () => {
+        if (gvState.activeTab !== 'repertoire') return;
+        clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(() => {
+            const s = getActiveSong();
+            if (s && typeof renderScoreOnly === 'function') renderScoreOnly(s);
+        }, 180);
+    });
+
     // Register offline Service Worker
     if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.protocol === 'http:')) {
         navigator.serviceWorker.register('./sw.js').catch(() => {});
