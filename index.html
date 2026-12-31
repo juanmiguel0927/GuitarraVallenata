@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="es" data-theme="light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="theme-color" content="#D97706">
+    <title>Guitarra Vallenata</title>
+    <link rel="manifest" href="manifest.json">
+    <link rel="apple-touch-icon" href="ICO.gif">
+    <!-- Librerías 100% locales para funcionamiento sin internet (APK / PWA) -->
+    <script src="lib/tailwind.min.js"></script>
+    <script src="lib/Tone.js"></script>
+    <script src="lib/vexflow.js"></script>
+    <script src="lib/jspdf.umd.min.js"></script>
+    <link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+
+    <!-- Pantalla de Intro -->
+    <div id="intro-screen" class="intro-overlay" aria-label="Bienvenida a Guitarra Vallenata">
+        <img src="ICO.gif" alt="Guitarra Vallenata" class="intro-logo">
+        <h2 class="intro-title">Guitarra Vallenata</h2>
+        <p class="intro-subtitle">Partituras, tablaturas, punteos y aires vallenatos.</p>
+        <p class="intro-credit">Creado por <strong>Juan Miguel Ríos Redondo</strong> y <strong>Adrian Caro Herrera</strong></p>
+        <div class="intro-progress-track">
+            <div class="intro-progress-bar"></div>
+        </div>
+    </div>
+
+    <div class="app-shell container mx-auto px-2.5 py-3 sm:px-5 sm:py-5 lg:px-8 max-w-7xl overflow-x-hidden min-w-0">
+        <!-- Encabezado centrado optimizado para móvil y tablet -->
+        <header class="text-center space-y-2 mb-4">
+            <h1 class="text-2xl sm:text-4xl font-extrabold theme-heading tracking-tight leading-tight">
+                Guitarra Vallenata
+            </h1>
+            <p class="text-sm sm:text-base font-medium theme-muted italic">
+                Partituras, tablaturas, punteos y aires vallenatos.
+            </p>
+            <p class="text-xs sm:text-sm theme-subtle">
+                Creado por <strong>Juan Miguel Ríos Redondo</strong> y <strong>Adrian Caro Herrera</strong>
+            </p>
+            <div id="header-actions-bar" class="flex flex-wrap justify-center gap-2 pt-1 no-print">
+                <button id="guided-mode-header-btn" class="btn btn-primary btn-compact">🎓 Práctica Guiada</button>
+                <button id="tuner-btn" class="btn btn-secondary btn-compact">🎚️ Afinador</button>
+                <button id="header-analytics-btn" class="btn btn-secondary btn-compact desktop-header-extra">📊 Progreso y DOFA</button>
+                <button id="tutorial-btn" class="btn btn-secondary btn-compact desktop-header-extra">📖 Guía</button>
+                <button id="glossary-btn" class="btn btn-secondary btn-compact desktop-header-extra">📚 Glosario</button>
+                <button id="print-pdf-btn" class="btn btn-secondary btn-compact desktop-header-extra" title="Descargar partitura en PDF">📄 Descargar PDF</button>
+                <button id="desktop-fullscreen-btn" class="btn btn-secondary btn-compact hidden lg:inline-flex" title="Activar o salir de pantalla completa">⛶ Pantalla Completa</button>
+                <button id="beat-counter-toggle-btn" class="btn btn-secondary btn-compact active-toggle desktop-header-extra" title="Mostrar u ocultar conteo visual de tiempos">⏱️ Conteo</button>
+                <div class="desktop-header-extra inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border theme-border bg-amber-500/5 text-xs" title="Volumen general (hasta 200 % para equipos móviles)">
+                    <button type="button" id="master-vol-minus" class="font-extrabold px-1 theme-heading" aria-label="Bajar volumen">🔉</button>
+                    <input type="range" id="master-volume-slider" min="25" max="200" step="5" value="100" class="w-16 sm:w-20 accent-amber-500 cursor-pointer" aria-label="Volumen general">
+                    <button type="button" id="master-vol-plus" class="font-extrabold px-1 theme-heading" aria-label="Subir volumen">🔊</button>
+                    <span id="master-volume-label" class="font-mono font-bold theme-heading w-9 text-right">100%</span>
+                </div>
+                <button id="theme-toggle-btn" class="btn btn-secondary btn-compact" aria-label="Cambiar modo claro u oscuro">🌙 Oscuro</button>
+            </div>
+        </header>
+
+        <!-- Barra automática de Práctica Guiada -->
+        <section id="guided-session-bar" class="hidden sticky-playback-bar theme-panel rounded-xl p-3 sm:p-4 mb-3 border-2 border-amber-500/70 no-print"></section>
+
+        <!-- Pestañas principales -->
+        <nav id="top-main-nav" class="top-main-nav grid grid-cols-4 border-b theme-border mb-4 min-w-0" aria-label="Navegación principal">
+            <button id="tab-repertoire" type="button" data-tab="repertoire" class="tab active text-center text-xs sm:text-sm">🎸 Repertorio</button>
+            <button id="tab-rhythms" type="button" data-tab="rhythms" class="tab text-center text-xs sm:text-sm">🥁 Ritmos y Acordes</button>
+            <button id="tab-scales" type="button" data-tab="scales" class="tab text-center text-xs sm:text-sm">🎼 Escalas y Punteos</button>
+            <button id="tab-ear-trainer" type="button" data-tab="ear-trainer" class="tab text-center text-xs sm:text-sm">🎧 Oído</button>
+        </nav>
+
+        <!-- Barra Unificada de Reproducción (Sticky) -->
+        <section id="free-playback-bar" class="hidden sticky-playback-bar theme-panel rounded-xl p-2.5 sm:p-3 mb-3 border-2 border-amber-500/50 no-print"></section>
+
+        <!-- Conteo Visual de Tiempos -->
+        <div id="visual-beat-counter-bar" class="visual-beat-bar hidden no-print" role="status" aria-live="off"></div>
+
+        <!-- Dashboard 2 Columnas en PC (>=1024px) / Vista por Pestaña 100% Ancho en Móvil y Tablet -->
+        <div id="app-content" class="dashboard-layout min-w-0">
+          <div id="dashboard-main-col" class="dashboard-main-col min-w-0 space-y-4">
+
+            <!-- 1. REPERTORIO Y ESTUDIO DE PARTITURAS -->
+            <div id="repertoire-view"></div>
+
+            <!-- 2. RITMOS Y ACORDES VALLENATOS -->
+            <div id="rhythms-view" class="hidden"></div>
+
+            <!-- 3. ESCALAS Y PUNTEOS -->
+            <div id="scales-view" class="hidden"></div>
+
+            <!-- 4. ENTRENAMIENTO AUDITIVO VALLENATO -->
+            <div id="ear-trainer-view" class="hidden text-center">
+                <div class="theme-panel p-4 sm:p-6 rounded-xl max-w-3xl mx-auto space-y-4">
+                    <div>
+                        <h2 class="text-2xl sm:text-3xl font-bold theme-heading">🎧 Entrenamiento Auditivo Vallenato</h2>
+                        <p class="text-xs sm:text-sm theme-muted mt-1">Reconoce de oído los 4 aires vallenatos y los intervalos clave del punteo en guitarra.</p>
+                        <p id="ear-trainer-context-badge" class="inline-block mt-2 px-3 py-1 rounded-full text-xs font-bold bg-amber-500/15 border border-amber-500/35 theme-heading"></p>
+                    </div>
+
+                    <div class="flex justify-center gap-6 text-sm sm:text-base">
+                        <div class="px-3 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/30">
+                            Puntaje: <span id="ear-trainer-score" class="font-bold text-emerald-600">0</span>
+                        </div>
+                        <div class="px-3 py-1 rounded-full bg-cyan-500/10 border border-cyan-500/30">
+                            Intentos: <span id="ear-trainer-attempts" class="font-bold text-cyan-600">0</span>
+                        </div>
+                    </div>
+
+                    <div class="flex flex-wrap justify-center gap-1.5" id="ear-category-strip">
+                        <button type="button" class="pill-toggle-btn active" data-ear-cat="all">🌟 Todo</button>
+                        <button type="button" class="pill-toggle-btn" data-ear-cat="aires">🥁 4 Aires Vallenatos</button>
+                        <button type="button" class="pill-toggle-btn" data-ear-cat="intervals">🎸 Intervalos de Punteo</button>
+                    </div>
+
+                    <div class="flex flex-wrap justify-center gap-2.5">
+                        <button id="ear-trainer-listen-btn" class="btn btn-primary text-sm sm:text-base py-2.5 px-5">🎵 Escuchar y Jugar</button>
+                        <button id="ear-trainer-replay-btn" class="btn btn-secondary text-sm sm:text-base py-2.5 px-4 hidden">🔁 Repetir Audio</button>
+                    </div>
+
+                    <div id="ear-trainer-options" class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3"></div>
+                    <p id="ear-trainer-feedback" class="min-h-6 font-semibold text-sm sm:text-base"></p>
+                </div>
+            </div>
+          </div>
+
+          <!-- Columna Derecha en PC (>=1024px) / Pestaña "Más" en Móvil y Tablet (<1024px) -->
+          <aside id="dashboard-side-col" class="dashboard-side-col min-w-0 space-y-4">
+            <!-- Accesos rápidos exclusivos de la pestaña "Más" en móvil/tablet -->
+            <section id="mobile-more-tools" class="theme-panel rounded-xl p-3.5 space-y-3 lg:hidden no-print">
+                <div class="flex items-center justify-between">
+                    <h2 class="text-sm font-extrabold theme-heading">🧰 Herramientas y Ajustes</h2>
+                    <span class="text-[11px] theme-muted">Móvil / Tablet</span>
+                </div>
+                <div class="grid grid-cols-2 gap-2">
+                    <button type="button" data-proxy-click="guided-mode-header-btn" class="btn btn-primary btn-compact w-full">🎓 Práctica Guiada</button>
+                    <button type="button" data-proxy-click="tuner-btn" class="btn btn-secondary btn-compact w-full">🎚️ Afinador</button>
+                    <button type="button" data-proxy-click="header-analytics-btn" class="btn btn-secondary btn-compact w-full">📊 Progreso y DOFA</button>
+                    <button type="button" data-proxy-click="tutorial-btn" class="btn btn-secondary btn-compact w-full">📖 Guía</button>
+                    <button type="button" data-proxy-click="glossary-btn" class="btn btn-secondary btn-compact w-full">📚 Glosario</button>
+                    <button type="button" data-proxy-click="print-pdf-btn" class="btn btn-secondary btn-compact w-full">📄 Descargar PDF</button>
+                    <button type="button" data-proxy-click="beat-counter-toggle-btn" class="btn btn-secondary btn-compact w-full">⏱️ Conteo Visual</button>
+                </div>
+                <div class="flex items-center justify-between gap-2 p-2.5 rounded-lg border theme-border bg-amber-500/5">
+                    <span class="text-xs font-bold theme-heading">🔊 Volumen General</span>
+                    <div class="flex items-center gap-1.5">
+                        <button type="button" id="mobile-vol-minus" class="font-extrabold px-1.5 theme-heading" aria-label="Bajar volumen">🔉</button>
+                        <input type="range" id="mobile-volume-slider" min="25" max="200" step="5" value="135" class="w-28 accent-amber-500 cursor-pointer" aria-label="Volumen general móvil">
+                        <button type="button" id="mobile-vol-plus" class="font-extrabold px-1.5 theme-heading" aria-label="Subir volumen">🔊</button>
+                        <span id="mobile-volume-label" class="font-mono text-xs font-bold theme-heading w-10 text-right">135%</span>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Panel de Configuración Compartido (Guitarra, Nomenclatura, Metrónomo y Base Vallenata) -->
+            <section id="control-panel-tour" class="control-panel theme-panel rounded-xl p-3.5 sm:p-4">
+                <button id="config-accordion-btn" type="button" class="w-full flex items-center justify-between text-left sm:cursor-default" aria-expanded="true">
+                    <span class="text-sm sm:text-base font-bold theme-heading">⚙️ Guitarra, Metrónomo y Base Vallenata</span>
+                    <span id="config-accordion-icon" class="sm:hidden text-xs font-bold theme-muted">Ocultar ▲</span>
+                </button>
+
+                <div id="config-panel-body" class="mt-3.5 space-y-4">
+                    <div class="grid grid-cols-2 gap-2.5 sm:gap-3">
+                        <div>
+                            <label for="note-naming-selector" class="text-xs font-semibold theme-muted block mb-1">Nomenclatura</label>
+                            <select id="note-naming-selector" class="w-full p-2 text-sm">
+                                <option value="american">Cifrado (C, D, E)</option>
+                                <option value="latin">Latino (Do, Re, Mi)</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label for="synth-sound" class="text-xs font-semibold theme-muted block mb-1">Sonido de Guitarra</label>
+                            <select id="synth-sound" class="w-full p-2 text-sm">
+                                <option value="nylon">🎸 Nylon Clásica</option>
+                                <option value="steel">🎸 Acústica Acero</option>
+                                <option value="electric">⚡ Eléctrica Vallenata</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <!-- Metrónomo y Tempo -->
+                    <div class="border-t theme-border pt-3.5 space-y-3">
+                        <div>
+                            <label for="tempo-slider" class="text-xs font-semibold theme-muted block">
+                                Tempo: <span id="tempo-display" class="theme-heading font-bold">135</span> BPM
+                            </label>
+                            <input type="range" id="tempo-slider" min="40" max="240" value="135" class="w-full mt-2 h-2 theme-range rounded-lg appearance-none cursor-pointer">
+                        </div>
+                        <div>
+                            <label for="metronome-volume" class="text-xs font-semibold theme-muted block">
+                                Volumen Metrónomo: <span id="metro-vol-display">0</span> dB
+                            </label>
+                            <input type="range" id="metronome-volume" min="-40" max="6" value="0" class="w-full h-2 theme-range rounded-lg appearance-none cursor-pointer">
+                        </div>
+                        <div class="grid grid-cols-2 gap-2">
+                            <select id="metronome-accent" class="w-full p-2 text-xs sm:text-sm">
+                                <option value="-1">Apagado</option>
+                                <option value="0">Sin Acento</option>
+                                <option value="2">Cada 2 (Son)</option>
+                                <option value="4" selected>Cada 4 (Paseo)</option>
+                                <option value="6">Cada 6 (Merengue)</option>
+                            </select>
+                            <button id="metronome-toggle" class="btn btn-secondary btn-compact w-full">🥁 Metrónomo</button>
+                        </div>
+                    </div>
+
+                    <!-- Base Vallenata (Marcante + Bajo + Caja y Guacharaca) -->
+                    <div class="border-t theme-border pt-3.5 space-y-2.5">
+                        <div class="flex flex-wrap items-center gap-2">
+                            <button type="button" id="shared-backing-play-btn" class="btn btn-primary btn-compact backing-play-btn flex-1">🥁 Base Vallenata</button>
+                            <select id="shared-backing-style" class="p-1.5 text-xs sm:text-sm theme-select" aria-label="Aire de base vallenata">
+                                <option value="paseo">🌴 Paseo (4/4)</option>
+                                <option value="merengue">🔥 Merengue (6/8)</option>
+                                <option value="son">🌙 Son (2/4)</option>
+                                <option value="puya">⚡ Puya (4/4)</option>
+                            </select>
+                        </div>
+                        <div class="flex flex-wrap items-center gap-1.5">
+                            <button type="button" class="pill-toggle-btn active" data-backing-layer="chords">🎸 Marcante</button>
+                            <button type="button" class="pill-toggle-btn active" data-backing-layer="bass">🎸 Bajo</button>
+                            <button type="button" class="pill-toggle-btn active" data-backing-layer="drums">🥁 Caja y Guach.</button>
+                        </div>
+                    </div>
+                </div>
+            </section>
+          </aside>
+        </div>
+
+        <footer class="text-center mt-8 pb-4 theme-subtle text-xs">
+            &copy; <span id="copyright-year"></span> Juan Miguel Ríos Redondo y Adrian Caro Herrera · Guitarra Vallenata. Todos los derechos reservados.
+        </footer>
+    </div>
+
+    <!-- Barra de Navegación Inferior Fija tipo App Nativa (Móvil y Tablet < 1024px) -->
+    <nav id="mobile-bottom-nav" class="mobile-bottom-nav no-print" aria-label="Navegación inferior móvil">
+        <button type="button" class="mobile-nav-item active" data-mobile-nav="inicio" aria-current="page">
+            <span class="mobile-nav-icon" aria-hidden="true">🎸</span>
+            <span class="mobile-nav-label">Temas</span>
+        </button>
+        <button type="button" class="mobile-nav-item" data-mobile-nav="rhythms">
+            <span class="mobile-nav-icon" aria-hidden="true">🥁</span>
+            <span class="mobile-nav-label">Ritmos</span>
+        </button>
+        <button type="button" class="mobile-nav-item" data-mobile-nav="ear">
+            <span class="mobile-nav-icon" aria-hidden="true">🎧</span>
+            <span class="mobile-nav-label">Oído</span>
+        </button>
+        <button type="button" class="mobile-nav-item" data-mobile-nav="more">
+            <span class="mobile-nav-icon" aria-hidden="true">⚙️</span>
+            <span class="mobile-nav-label">Más</span>
+        </button>
+    </nav>
+
+    <!-- Modal de Bienvenida -->
+    <div id="welcome-mode-modal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="welcome-modal-title">
+        <div class="modal-content max-w-2xl">
+            <div class="text-center mb-5">
+                <h2 id="welcome-modal-title" class="text-2xl sm:text-3xl font-extrabold theme-heading">¿Cómo quieres practicar hoy?</h2>
+                <p class="text-xs sm:text-sm theme-muted mt-1">Guitarra Vallenata · <em>100% Offline para Guitarra Puntera y Marcante</em></p>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div class="p-4 rounded-xl border-2 border-amber-500/70 flex flex-col justify-between gap-3">
+                    <div class="space-y-2">
+                        <h3 class="text-lg font-bold theme-heading">🎓 Práctica Guiada</h3>
+                        <p class="text-xs theme-muted leading-relaxed">
+                            Domina paso a paso cualquier tema vallenato en 4 etapas estructuradas:
+                        </p>
+                        <ul class="text-[11px] theme-muted space-y-0.5 pl-4 list-disc">
+                            <li><strong>Lectura Lenta (65% BPM)</strong> con partitura, tablatura y diapasón sincronizado.</li>
+                            <li><strong>Bucle A–B por Secciones</strong> (Intro, Estrofa, Intermedio) al 80% BPM.</li>
+                            <li><strong>Velocidad Real (100% BPM)</strong> con conteo visual y metrónomo.</li>
+                            <li><strong>Ensamble sobre Base Vallenata</strong> (Caja, Guacharaca, Bajo y Marcante).</li>
+                        </ul>
+                    </div>
+                    <button type="button" id="welcome-start-guided-btn" class="btn btn-primary w-full text-sm py-2.5">Iniciar Práctica Guiada →</button>
+                </div>
+
+                <div class="p-4 rounded-xl border theme-border flex flex-col justify-between gap-3">
+                    <div class="space-y-2">
+                        <span class="inline-block px-2.5 py-0.5 rounded-full text-[11px] font-bold border theme-border theme-muted">Exploración total</span>
+                        <h3 class="text-lg font-bold theme-heading">🎸 Práctica Libre</h3>
+                        <p class="text-xs theme-muted leading-relaxed">
+                            Explora el <strong>Repertorio Vallenato</strong> con partitura + tablatura exacta de Guitar Pro, <strong>soporte multi-pista</strong>, transposición, bucle A–B, <strong>4 Aires Vallenatos</strong>, diccionario de acordes, escalas en terceras y sextas, exportación a PDF y entrenamiento auditivo.
+                        </p>
+                    </div>
+                    <button type="button" id="welcome-start-free-btn" class="btn btn-secondary w-full text-sm py-2.5">Entrar en Modo Libre</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal de Progreso y Matriz DOFA -->
+    <div id="analytics-modal" class="modal-overlay" role="dialog" aria-modal="true" aria-label="Progreso y Matriz DOFA">
+        <div class="modal-content max-w-3xl">
+            <button class="modal-close-btn">&times;</button>
+            <div id="analytics-modal-body"></div>
+        </div>
+    </div>
+
+    <!-- Modal Afinador de Guitarra -->
+    <div id="tuner-modal" class="modal-overlay" role="dialog" aria-modal="true" aria-label="Afinador de Guitarra">
+        <div class="modal-content max-w-xl">
+            <button class="modal-close-btn">&times;</button>
+            <div id="tuner-modal-body"></div>
+        </div>
+    </div>
+
+    <!-- Modal Glosario / Guía -->
+    <div id="glossary-modal" class="modal-overlay">
+        <div class="modal-content prose">
+            <button class="modal-close-btn">&times;</button>
+        </div>
+    </div>
+
+    <!-- Módulos de Guitarra Vallenata (100% Offline) -->
+    <script src="js/temasData.js"></script>
+    <script src="js/songStorage.js"></script>
+    <script src="js/xmlParser.js"></script>
+    <script src="js/vallenatoData.js"></script>
+    <script src="js/vallenatoAudio.js"></script>
+    <script src="js/tuner.js"></script>
+    <script src="js/guitarFretboard.js"></script>
+    <script src="js/scoreRenderer.js"></script>
+    <script src="js/vallenatoAnalytics.js"></script>
+    <script src="js/vallenatoViews.js"></script>
+    <script src="js/vallenatoApp.js"></script>
+</body>
+</html>

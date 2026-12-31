@@ -1,0 +1,14 @@
+CARPETA DE TEMAS — GUITARRA VALLENATA
+======================================
+
+Aquí se guardan todos los temas vallenatos (archivos Guitar Pro .gp/.gp5/.gpx y MusicXML .xml/.musicxml).
+
+Cómo agregar nuevos temas a la app offline (APK / Web):
+1. En Guitar Pro, exporta tu partitura como MusicXML sin comprimir (.xml o .musicxml) y guárdala en esta carpeta `temas/`.
+   (Puedes guardar aquí también el archivo original .gp como respaldo).
+2. (Opcional) Agrega una entrada en `temas/metadata.json` si quieres especificar el aire (`paseo`, `merengue`, `son`, `puya`), dificultad o descripción. Si no la agregas, se detectan automáticamente.
+3. Ejecuta en la raíz del proyecto:
+      node scripts/build-temas.js
+   Esto actualiza `js/temasData.js` con todos los temas listos para funcionar 100% sin internet.
+
+Nota: También puedes abrir cualquier archivo .xml / .musicxml directamente dentro de la app con el botón "📂 Cargar XML" sin recompilar.

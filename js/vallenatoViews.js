@@ -1,0 +1,1172 @@
+// --- GUITARRA VALLENATA: VISTAS PRINCIPALES Y REPRODUCTOR DE PARTITURAS ---
+
+const gvState = {
+    activeTab: 'repertoire', // 'repertoire' | 'rhythms' | 'scales' | 'guided' | 'ear-trainer'
+    selectedSongId: null,
+    selectedTrackIdx: 0,
+    mutedTracks: new Set(),
+    viewMode: 'both',        // 'both' | 'tab' | 'staff'
+    transpose: 0,            // -6 .. +6 semitones
+    capo: 0,                 // 0 .. 7 fret capo
+    speedPct: 100,           // 50 .. 125 %
+    syncPercussion: false,   // Caja + Guacharaca synced with score playback
+    loopAutoRamp: false,     // +5% speed every 2 loop passes
+    loopPassCount: 0,
+    atrilMode: false,        // Fullscreen stand mode for mobile/desktop
+    filterAire: 'all',
+    filterDiff: 'all',
+    searchQuery: '',
+    sectionRange: 'all',     // 'all' or index in song.sections
+    loopA: null,
+    loopB: null,
+    settingLoopMode: null,   // null | 'A' | 'B'
+    activeMeasureIdx: 0,
+    stepColIdx: 0,
+    countIn: true,
+
+    // Rhythms view
+    selectedAire: 'paseo',
+    selectedProgIdx: 0,
+
+    // Scales view
+    selectedScaleId: 'thirds',
+    selectedScaleKey: 'F',
+    selectedScaleZone: 'zone1',
+    scalePlaying: false,
+    scaleTimer: null,
+
+    // Guided mode
+    guidedActive: false,
+    guidedStage: 0,          // 0..3
+    guidedMinutes: 15,
+    guidedRemainingSec: 900,
+    guidedClockId: null,
+
+    // Ear trainer
+    earCategory: 'all',
+    earScore: 0,
+    earAttempts: 0,
+    earCurrentQ: null,
+    earAnswered: false
+};
+
+window.gvNamingMode = 'american';
+window.gvAllSongs = [];
+
+function getActiveSong() {
+    return window.gvAllSongs.find(s => s.id === gvState.selectedSongId) || window.gvAllSongs[0] || null;
+}
+
+function getEffectiveSongBpm(song) {
+    const base = (song && song.tempo) || 120;
+    return Math.max(40, Math.min(240, Math.round(base * (gvState.speedPct / 100))));
+}
+
+function getVisibleBarRange(song) {
+    if (!song || !song.tracks[0]) return { start: 0, end: 0 };
+    const total = song.tracks[0].measures.length;
+    if (gvState.sectionRange === 'all' || !song.sections || !song.sections.length) {
+        return { start: 0, end: Math.max(0, total - 1) };
+    }
+    const idx = parseInt(gvState.sectionRange, 10);
+    const sec = song.sections[idx];
+    if (!sec) return { start: 0, end: Math.max(0, total - 1) };
+    const nextSec = song.sections[idx + 1];
+    const start = sec.barIndex;
+    const end = nextSec ? Math.max(start, nextSec.barIndex - 1) : (total - 1);
+    return { start, end };
+}
+
+// --- SONG PLAYBACK ENGINE (MULTI-TRACK, A-B LOOP, SYNCED FRETBOARD & SCORE) ---
+function stopSongPlayback() {
+    gvSongPlaying = false;
+    if (gvSongTimerId) { clearTimeout(gvSongTimerId); gvSongTimerId = null; }
+    updatePlaybackButtonsUI();
+    updateVisualBeatCounter(0, 4);
+}
+
+function updatePlaybackButtonsUI() {
+    const label = gvSongPlaying ? '⏹️ Detener' : '▶️ Reproducir';
+    ['song-play-btn', 'free-bar-play-btn', 'mobile-dock-play'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) {
+            el.textContent = label;
+            el.classList.toggle('active-toggle', gvSongPlaying);
+        }
+    });
+}
+
+function updateFretboardForColumn(song, measureIdx, colIdx) {
+    const fbEl = document.getElementById('song-live-fretboard');
+    if (!fbEl || !song) return;
+    const track = song.tracks[gvState.selectedTrackIdx] || song.tracks[0];
+    const measure = track && track.measures[measureIdx];
+    if (!measure) return;
+
+    const cols = groupMeasureColumns(measure);
+    const col = cols[colIdx] || cols[0];
+    const activePos = [];
+    const ghostPos = [];
+
+    // All notes in this measure as soft reference
+    cols.forEach(c => {
+        c.notes.filter(n => !n.r).forEach(n => {
+            const sf = transposeStringFret(n.s || 1, n.f || 0, gvState.transpose, track.tuning);
+            ghostPos.push({ s: sf.s, f: sf.f });
+        });
+    });
+
+    if (col) {
+        col.notes.filter(n => !n.r).forEach(n => {
+            const sf = transposeStringFret(n.s || 1, n.f || 0, gvState.transpose, track.tuning);
+            const midi = typeof n.m === 'number' ? (n.m + gvState.transpose) : (track.tuning[sf.s - 1] + sf.f);
+            activePos.push({ s: sf.s, f: sf.f, m: midi, isPrimary: true });
+        });
+    }
+
+    renderGuitarFretboard(fbEl, {
+        activePositions: activePos,
+        ghostPositions: ghostPos,
+        capo: gvState.capo,
+        namingMode: window.gvNamingMode,
+        preferFlat: (measure.k || 0) < 0,
+        title: `Diapasón en vivo · ${song.title} (Compás ${measure.n}${gvState.capo ? ` · Capo ${gvState.capo}` : ''})`
+    });
+}
+
+function playSongFromMeasure(startBarIdx = gvState.activeMeasureIdx) {
+    const song = getActiveSong();
+    if (!song || !song.tracks.length) return;
+
+    ensureGvAudioReady().then(ok => {
+        if (!ok) return;
+        stopGvBackingTrack();
+        stopSongPlayback();
+
+        gvSongPlaying = true;
+        updatePlaybackButtonsUI();
+        gvAwardXP(10, 'song', song.id);
+
+        const mainTrack = song.tracks[gvState.selectedTrackIdx] || song.tracks[0];
+        const range = getVisibleBarRange(song);
+        const loopStart = (gvState.loopA !== null && gvState.loopB !== null) ? Math.min(gvState.loopA, gvState.loopB) : range.start;
+        const loopEnd = (gvState.loopA !== null && gvState.loopB !== null) ? Math.max(gvState.loopA, gvState.loopB) : range.end;
+
+        let curBar = Math.max(loopStart, Math.min(loopEnd, startBarIdx));
+        const bpm = getEffectiveSongBpm(song);
+
+        const scheduleMeasure = () => {
+            if (!gvSongPlaying) return;
+            const liveBpm = getEffectiveSongBpm(song);
+            const secPerBeat = 60 / liveBpm;
+            const m = mainTrack.measures[curBar];
+            if (!m) { stopSongPlayback(); return; }
+
+            gvState.activeMeasureIdx = curBar;
+            highlightActiveMeasureCard(curBar);
+            updateStickyPlaybackBar();
+
+            const beatsInBar = (m.b || 4) * (4 / (m.bt || 4));
+            const barMs = beatsInBar * secPerBeat * 1000;
+
+            // Optional synced Vallenato Caja & Guacharaca percussion
+            if (gvState.syncPercussion && typeof scheduleSyncedVallenatoPercussion === 'function') {
+                scheduleSyncedVallenatoPercussion(song.aire || 'paseo', barMs, m.b || 4);
+            }
+
+            // Schedule visual beat counter & optional metronome click per beat
+            const numBeats = m.b || 4;
+            for (let b = 0; b < numBeats; b++) {
+                setTimeout(() => {
+                    if (!gvSongPlaying) return;
+                    updateVisualBeatCounter(b + 1, numBeats, `${song.title} · c.${m.n}`);
+                }, b * (barMs / numBeats));
+            }
+
+            // Schedule all unmuted tracks for this measure
+            song.tracks.forEach((tr, tIdx) => {
+                if (gvState.mutedTracks.has(tIdx)) return;
+                const tm = tr.measures[curBar];
+                if (!tm || !tm.ev) return;
+                const isMain = tIdx === gvState.selectedTrackIdx;
+                const cols = groupMeasureColumns(tm);
+
+                cols.forEach((col, cIdx) => {
+                    const delayMs = col.t * secPerBeat * 1000;
+                    setTimeout(() => {
+                        if (!gvSongPlaying) return;
+                        col.notes.forEach(n => {
+                            if (n.r || n.te) return; // skip rest or tie continuation
+                            if (typeof n.m === 'number') {
+                                const durSec = Math.max(0.12, (n.d || 0.5) * secPerBeat * 0.95);
+                                playGuitarMidiNote(n.m + gvState.transpose, durSec, isMain ? 0.85 : 0.55);
+                            }
+                        });
+                        if (isMain) {
+                            gvState.stepColIdx = cIdx;
+                            highlightScoreNote(curBar, cIdx);
+                            updateFretboardForColumn(song, curBar, cIdx);
+                        }
+                    }, delayMs);
+                });
+            });
+
+            // Advance to next bar
+            gvSongTimerId = setTimeout(() => {
+                if (!gvSongPlaying) return;
+                if (curBar >= loopEnd) {
+                    if (gvState.loopA !== null && gvState.loopB !== null) {
+                        curBar = loopStart;
+                        gvState.loopPassCount++;
+                        if (gvState.loopAutoRamp && gvState.loopPassCount % 2 === 0 && gvState.speedPct < 125) {
+                            gvState.speedPct = Math.min(125, gvState.speedPct + 5);
+                            syncTempoSliderWithSong();
+                            updateStickyPlaybackBar();
+                        }
+                    } else {
+                        stopSongPlayback();
+                        return;
+                    }
+                } else {
+                    curBar++;
+                }
+                scheduleMeasure();
+            }, barMs);
+        };
+
+        // Optional 4-beat count-in
+        if (gvState.countIn) {
+            const m0 = mainTrack.measures[curBar] || { b: 4 };
+            const countBeats = m0.b || 4;
+            const beatMs = (60 / bpm) * 1000;
+            for (let i = 0; i < countBeats; i++) {
+                setTimeout(() => {
+                    if (!gvSongPlaying) return;
+                    try {
+                        if (i === 0 && gvMetroAccent) gvMetroAccent.triggerAttackRelease('C5', '32n');
+                        else if (gvMetroClick) gvMetroClick.triggerAttackRelease('G4', '32n');
+                    } catch (_) {}
+                    updateVisualBeatCounter(i + 1, countBeats, 'Conteo');
+                }, i * beatMs);
+            }
+            gvSongTimerId = setTimeout(scheduleMeasure, countBeats * beatMs);
+        } else {
+            scheduleMeasure();
+        }
+    });
+}
+
+function stepSongNote(delta) {
+    const song = getActiveSong();
+    if (!song) return;
+    stopSongPlayback();
+    const track = song.tracks[gvState.selectedTrackIdx] || song.tracks[0];
+    if (!track) return;
+
+    let mIdx = gvState.activeMeasureIdx;
+    let cols = groupMeasureColumns(track.measures[mIdx]);
+    let cIdx = gvState.stepColIdx + delta;
+
+    while (cIdx < 0 && mIdx > 0) {
+        mIdx--;
+        cols = groupMeasureColumns(track.measures[mIdx]);
+        cIdx = Math.max(0, cols.length - 1);
+    }
+    while (cIdx >= cols.length && mIdx < track.measures.length - 1) {
+        mIdx++;
+        cols = groupMeasureColumns(track.measures[mIdx]);
+        cIdx = 0;
+    }
+    cIdx = Math.max(0, Math.min(Math.max(0, cols.length - 1), cIdx));
+    gvState.activeMeasureIdx = mIdx;
+    gvState.stepColIdx = cIdx;
+
+    highlightActiveMeasureCard(mIdx, cIdx);
+    updateFretboardForColumn(song, mIdx, cIdx);
+    updateStickyPlaybackBar();
+
+    const col = cols[cIdx];
+    if (col) {
+        const midis = col.notes.filter(n => !n.r && typeof n.m === 'number').map(n => n.m + gvState.transpose);
+        if (midis.length) playGuitarChordMidis(midis, 0.75, 0.015);
+    }
+}
+
+function updateStickyPlaybackBar() {
+    const bar = document.getElementById('free-playback-bar');
+    if (!bar) return;
+    const song = getActiveSong();
+    if (gvState.activeTab !== 'repertoire' || !song) {
+        bar.classList.add('hidden');
+        return;
+    }
+    bar.classList.remove('hidden');
+    const effBpm = getEffectiveSongBpm(song);
+    const loopLabel = (gvState.loopA !== null && gvState.loopB !== null)
+        ? `Bucle c.${Math.min(gvState.loopA, gvState.loopB) + 1}–${Math.max(gvState.loopA, gvState.loopB) + 1}`
+        : 'Sin bucle';
+
+    bar.innerHTML = `
+        <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2 min-w-0">
+                <button id="free-bar-play-btn" type="button" class="btn btn-primary btn-compact">${gvSongPlaying ? '⏹️ Detener' : '▶️ Reproducir'}</button>
+                <button id="free-bar-prev-btn" type="button" class="btn btn-secondary btn-compact" title="Nota anterior (←)">←</button>
+                <button id="free-bar-next-btn" type="button" class="btn btn-secondary btn-compact" title="Nota siguiente (→)">→</button>
+                <div class="text-xs leading-tight truncate">
+                    <div class="font-extrabold theme-heading truncate">${song.title}</div>
+                    <div class="theme-muted">c.${gvState.activeMeasureIdx + 1}/${song.totalMeasures} · ${effBpm} BPM (${gvState.speedPct}%) · ${loopLabel}</div>
+                </div>
+            </div>
+            <div class="flex items-center gap-1.5 flex-wrap">
+                ${[65, 80, 100].map(sp => `<button type="button" data-speed="${sp}" class="pill-toggle-btn ${gvState.speedPct === sp ? 'active' : ''}">${sp}%</button>`).join('')}
+            </div>
+        </div>
+    `;
+    bar.querySelector('#free-bar-play-btn')?.addEventListener('click', () => {
+        if (gvSongPlaying) stopSongPlayback();
+        else playSongFromMeasure(gvState.activeMeasureIdx);
+    });
+    bar.querySelector('#free-bar-prev-btn')?.addEventListener('click', () => stepSongNote(-1));
+    bar.querySelector('#free-bar-next-btn')?.addEventListener('click', () => stepSongNote(1));
+    bar.querySelectorAll('[data-speed]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            gvState.speedPct = parseInt(btn.dataset.speed, 10);
+            syncTempoSliderWithSong();
+            updateStickyPlaybackBar();
+            const spDisp = document.getElementById('song-speed-label');
+            if (spDisp) spDisp.textContent = `${gvState.speedPct}% (${getEffectiveSongBpm(song)} BPM)`;
+        });
+    });
+}
+
+function syncTempoSliderWithSong() {
+    const song = getActiveSong();
+    if (!song) return;
+    const eff = getEffectiveSongBpm(song);
+    const slider = document.getElementById('tempo-slider');
+    const disp = document.getElementById('tempo-display');
+    if (slider) slider.value = String(eff);
+    if (disp) disp.textContent = String(eff);
+}
+
+// --- 1. VISTA REPERTORIO Y VISOR DE PARTITURA/TABLATURA ---
+function renderRepertoireView() {
+    const root = document.getElementById('repertoire-view');
+    if (!root) return;
+
+    const filtered = window.gvAllSongs.filter(s => {
+        if (gvState.filterAire !== 'all' && s.aire !== gvState.filterAire) return false;
+        if (gvState.filterDiff !== 'all' && s.difficulty !== gvState.filterDiff) return false;
+        if (gvState.searchQuery) {
+            const q = gvState.searchQuery.toLowerCase();
+            const hay = `${s.title} ${s.composer} ${s.key} ${s.aire}`.toLowerCase();
+            if (!hay.includes(q)) return false;
+        }
+        return true;
+    });
+
+    const song = getActiveSong();
+    const aire = song ? (VALLENATO_AIRES[song.aire] || VALLENATO_AIRES.paseo) : VALLENATO_AIRES.paseo;
+    const effBpm = song ? getEffectiveSongBpm(song) : 120;
+    const dispKey = song ? formatChordDisplay(transposeChordSymbol(song.key, gvState.transpose, song.fifths < 0), window.gvNamingMode) : 'C';
+
+    root.innerHTML = `
+        <!-- Catálogo de Temas Vallenatos -->
+        <section class="theme-panel rounded-xl p-3.5 sm:p-4 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                    <h2 class="text-lg sm:text-xl font-extrabold theme-heading">🎸 Repertorio Vallenato (${window.gvAllSongs.length})</h2>
+                    <p class="text-xs theme-muted">Selecciona un tema o carga un MusicXML (.xml) exportado desde Guitar Pro.</p>
+                </div>
+                <label class="btn btn-primary btn-compact cursor-pointer inline-flex items-center gap-1.5">
+                    <span>📂 Cargar XML</span>
+                    <input type="file" id="xml-file-input" accept=".xml,.musicxml" class="hidden">
+                </label>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2">
+                <input id="rep-search-input" type="search" value="${gvState.searchQuery}" placeholder="Buscar tema, artista o tono..." class="flex-1 min-w-[160px] p-2 text-xs sm:text-sm rounded-lg border theme-border">
+                <div class="flex flex-wrap gap-1">
+                    ${['all', 'paseo', 'merengue', 'son', 'puya'].map(a => {
+                        const lbl = a === 'all' ? 'Todos' : `${VALLENATO_AIRES[a].icon} ${VALLENATO_AIRES[a].short}`;
+                        return `<button type="button" data-filter-aire="${a}" class="pill-toggle-btn ${gvState.filterAire === a ? 'active' : ''}">${lbl}</button>`;
+                    }).join('')}
+                </div>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                ${filtered.length ? filtered.map(s => {
+                    const sa = VALLENATO_AIRES[s.aire] || VALLENATO_AIRES.paseo;
+                    const active = song && s.id === song.id;
+                    return `
+                        <div class="relative rounded-xl border transition-all ${active ? 'border-amber-500 bg-amber-500/10 ring-1 ring-amber-500/40' : 'theme-border hover:border-amber-500/50'}">
+                            <button type="button" data-select-song="${s.id}" class="w-full text-left p-3">
+                                <div class="flex items-start justify-between gap-2">
+                                    <div class="min-w-0">
+                                        <div class="font-extrabold text-sm theme-heading truncate">${s.title} ${s.isCustomImport ? '<span class="text-[10px] font-semibold text-cyan-600 dark:text-cyan-400">· Guardado</span>' : ''}</div>
+                                        <div class="text-xs theme-muted truncate">${s.composer}</div>
+                                    </div>
+                                    <span class="px-2 py-0.5 rounded-full text-[10px] font-bold border ${sa.badgeClass} whitespace-nowrap">${sa.icon} ${sa.short}</span>
+                                </div>
+                                <div class="flex flex-wrap items-center gap-2 mt-2 text-[11px] theme-subtle">
+                                    <span>🎼 Tono: <strong>${formatChordDisplay(s.key, window.gvNamingMode)}</strong></span>
+                                    <span>⏱️ ${s.tempo} BPM</span>
+                                    <span>📏 ${s.totalMeasures} c.</span>
+                                    <span>🎸 ${s.tracks.length} ${s.tracks.length === 1 ? 'pista' : 'pistas'}</span>
+                                </div>
+                            </button>
+                            ${s.isCustomImport ? `<button type="button" data-delete-song="${s.id}" class="absolute bottom-2 right-2 text-xs px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-600 hover:bg-rose-500/30" title="Eliminar tema importado">🗑️</button>` : ''}
+                        </div>
+                    `;
+                }).join('') : `<p class="text-xs theme-muted col-span-full py-4 text-center">No hay temas que coincidan con el filtro.</p>`}
+            </div>
+        </section>
+
+        ${song ? `
+        <!-- Estudio Interactivo del Tema Seleccionado -->
+        <section class="theme-panel rounded-xl p-3.5 sm:p-4 space-y-3.5 mt-4">
+            <div class="flex flex-wrap items-start justify-between gap-3 border-b theme-border pb-3">
+                <div>
+                    <div class="flex flex-wrap items-center gap-2">
+                        <h3 class="text-xl sm:text-2xl font-extrabold theme-heading">${song.title}</h3>
+                        <span class="px-2.5 py-0.5 rounded-full text-xs font-bold border ${aire.badgeClass}">${aire.icon} ${aire.name}</span>
+                    </div>
+                    <p class="text-xs sm:text-sm theme-muted mt-0.5">${song.composer} · Tono: <strong>${dispKey}</strong> · Compás: <strong>${song.timeSignature}</strong> · <span id="song-speed-label">${gvState.speedPct}% (${effBpm} BPM)</span></p>
+                </div>
+                <div class="flex flex-wrap items-center gap-1.5">
+                    <button id="song-play-btn" type="button" class="btn btn-primary btn-compact">${gvSongPlaying ? '⏹️ Detener' : '▶️ Reproducir'}</button>
+                    <button id="song-step-prev" type="button" class="btn btn-secondary btn-compact" title="Nota anterior">←</button>
+                    <button id="song-step-next" type="button" class="btn btn-secondary btn-compact" title="Nota siguiente">→</button>
+                    <button id="song-atril-btn" type="button" class="btn btn-secondary btn-compact ${gvState.atrilMode ? 'active-toggle' : ''}" title="Modo Atril pantalla completa">${gvState.atrilMode ? '✕ Salir Atril' : '⛶ Modo Atril'}</button>
+                    <button id="song-pdf-btn" type="button" class="btn btn-secondary btn-compact">📄 PDF</button>
+                </div>
+            </div>
+
+            <!-- Controles de Vista, Transposición, Capo, Percusión y Bucle A-B -->
+            <div class="flex flex-wrap items-center justify-between gap-2.5 text-xs">
+                <div class="flex flex-wrap items-center gap-1.5">
+                    ${[['both', '🎼 Partitura + TAB'], ['tab', '🎸 Solo TAB'], ['staff', '🎵 Solo Partitura']].map(([m, lbl]) => `
+                        <button type="button" data-view-mode="${m}" class="pill-toggle-btn ${gvState.viewMode === m ? 'active' : ''}">${lbl}</button>
+                    `).join('')}
+                    <button id="song-sync-perc-btn" type="button" class="pill-toggle-btn ${gvState.syncPercussion ? 'active' : ''}" title="Activar Caja y Guacharaca sincronizadas con el tema">🥁 Caja y Guach.</button>
+                </div>
+
+                <div class="flex flex-wrap items-center gap-1.5">
+                    <span class="font-semibold theme-muted">Tono:</span>
+                    <button id="tr-minus" type="button" class="btn btn-secondary btn-compact px-2">−</button>
+                    <span class="font-mono font-bold theme-heading px-1">${gvState.transpose > 0 ? '+' : ''}${gvState.transpose} st</span>
+                    <button id="tr-plus" type="button" class="btn btn-secondary btn-compact px-2">+</button>
+                    ${gvState.transpose !== 0 ? `<button id="tr-reset" type="button" class="pill-toggle-btn">0</button>` : ''}
+                    <select id="song-capo-select" class="p-1 text-xs rounded-lg border theme-border ml-1" title="Capotraste (Ceja)">
+                        ${[0, 1, 2, 3, 4, 5, 6, 7].map(c => `<option value="${c}" ${gvState.capo === c ? 'selected' : ''}>${c === 0 ? 'Sin Capo' : `Capo Tr.${c}`}</option>`).join('')}
+                    </select>
+                </div>
+
+                <div class="flex flex-wrap items-center gap-1.5">
+                    <button id="loop-set-a" type="button" class="pill-toggle-btn ${gvState.settingLoopMode === 'A' ? 'active' : ''}">🔁 Marcar A ${gvState.loopA !== null ? `(c.${gvState.loopA + 1})` : ''}</button>
+                    <button id="loop-set-b" type="button" class="pill-toggle-btn ${gvState.settingLoopMode === 'B' ? 'active' : ''}">🔁 Marcar B ${gvState.loopB !== null ? `(c.${gvState.loopB + 1})` : ''}</button>
+                    ${(gvState.loopA !== null || gvState.loopB !== null) ? `<button id="loop-clear" type="button" class="pill-toggle-btn">✕ Quitar</button>` : ''}
+                    <label class="inline-flex items-center gap-1 cursor-pointer select-none theme-muted" title="Aumenta +5% velocidad cada 2 vueltas del bucle A-B">
+                        <input type="checkbox" id="song-ramp-chk" ${gvState.loopAutoRamp ? 'checked' : ''}>
+                        <span>📈 +5% Bucle</span>
+                    </label>
+                    <label class="inline-flex items-center gap-1 cursor-pointer select-none theme-muted ml-1">
+                        <input type="checkbox" id="song-countin-chk" ${gvState.countIn ? 'checked' : ''}>
+                        <span>Conteo</span>
+                    </label>
+                </div>
+            </div>
+
+            <!-- Mezclador Multi-Pista (ideal para temas con 1 o varias guitarras) -->
+            ${song.tracks.length > 1 ? `
+            <div class="p-2.5 rounded-lg bg-amber-500/5 border theme-border flex flex-wrap items-center gap-2 text-xs">
+                <span class="font-bold theme-heading">🎚️ Pistas (${song.tracks.length}):</span>
+                ${song.tracks.map((tr, idx) => `
+                    <div class="inline-flex items-center gap-1 px-2 py-1 rounded-lg border ${gvState.selectedTrackIdx === idx ? 'border-amber-500 bg-amber-500/15' : 'theme-border'}">
+                        <button type="button" data-select-track="${idx}" class="font-bold theme-heading">${tr.name}</button>
+                        <button type="button" data-mute-track="${idx}" class="ml-1 text-[11px] px-1 rounded ${gvState.mutedTracks.has(idx) ? 'bg-rose-500/20 text-rose-600' : 'bg-emerald-500/15 text-emerald-700'}" title="Silenciar/Activar pista">${gvState.mutedTracks.has(idx) ? '🔇' : '🔊'}</button>
+                    </div>
+                `).join('')}
+            </div>` : ''}
+
+            <!-- Navegación rápida por Secciones del MusicXML -->
+            ${song.sections && song.sections.length ? `
+            <div class="flex flex-wrap items-center gap-1.5 text-xs">
+                <span class="font-bold theme-muted">📍 Secciones:</span>
+                <button type="button" data-section-idx="all" class="pill-toggle-btn ${gvState.sectionRange === 'all' ? 'active' : ''}">Todo (${song.totalMeasures} c.)</button>
+                ${song.sections.map((sec, idx) => `
+                    <button type="button" data-section-idx="${idx}" class="pill-toggle-btn ${String(gvState.sectionRange) === String(idx) ? 'active' : ''}">${sec.name} <span class="opacity-70">(c.${sec.measure})</span></button>
+                `).join('')}
+            </div>` : ''}
+
+            <!-- Diapasón Interactivo Sincronizado -->
+            <div id="song-live-fretboard" class="p-2.5 rounded-xl border theme-border bg-slate-500/5"></div>
+
+            <!-- Visor VexFlow Partitura + Tablatura -->
+            <div id="song-score-container" class="pt-1"></div>
+        </section>
+        ` : ''}
+    `;
+
+    // Wire events
+    root.querySelector('#rep-search-input')?.addEventListener('input', e => {
+        gvState.searchQuery = e.target.value;
+        renderRepertoireView();
+    });
+    root.querySelectorAll('[data-filter-aire]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            gvState.filterAire = btn.dataset.filterAire;
+            renderRepertoireView();
+        });
+    });
+    root.querySelectorAll('[data-select-song]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            stopSongPlayback();
+            gvState.selectedSongId = btn.dataset.selectSong;
+            gvState.selectedTrackIdx = 0;
+            gvState.mutedTracks.clear();
+            gvState.transpose = 0;
+            gvState.speedPct = 100;
+            gvState.sectionRange = 'all';
+            gvState.loopA = null;
+            gvState.loopB = null;
+            gvState.activeMeasureIdx = 0;
+            gvState.stepColIdx = 0;
+            syncTempoSliderWithSong();
+            renderRepertoireView();
+            updateStickyPlaybackBar();
+        });
+    });
+
+    root.querySelector('#xml-file-input')?.addEventListener('change', e => {
+        const file = e.target.files && e.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = async () => {
+            try {
+                const parsed = parseMusicXmlInBrowser(String(reader.result || ''), file.name);
+                if (window.gvSongStorage) await window.gvSongStorage.saveCustomSong(parsed);
+                window.gvAllSongs.unshift(parsed);
+                gvState.selectedSongId = parsed.id;
+                gvState.selectedTrackIdx = 0;
+                gvState.sectionRange = 'all';
+                gvState.loopA = null;
+                gvState.loopB = null;
+                gvState.activeMeasureIdx = 0;
+                gvState.stepColIdx = 0;
+                syncTempoSliderWithSong();
+                renderRepertoireView();
+                updateStickyPlaybackBar();
+            } catch (err) {
+                alert('Error al leer MusicXML: ' + err.message);
+            }
+        };
+        reader.readAsText(file);
+    });
+
+    root.querySelectorAll('[data-delete-song]').forEach(btn => {
+        btn.addEventListener('click', async e => {
+            e.stopPropagation();
+            const id = btn.dataset.deleteSong;
+            if (!confirm('¿Eliminar este tema importado del dispositivo?')) return;
+            if (window.gvSongStorage) await window.gvSongStorage.deleteCustomSong(id);
+            window.gvAllSongs = window.gvAllSongs.filter(s => s.id !== id);
+            if (gvState.selectedSongId === id) {
+                gvState.selectedSongId = window.gvAllSongs[0] ? window.gvAllSongs[0].id : null;
+            }
+            renderRepertoireView();
+        });
+    });
+
+    if (!song) return;
+
+    root.querySelector('#song-play-btn')?.addEventListener('click', () => {
+        if (gvSongPlaying) stopSongPlayback();
+        else playSongFromMeasure(gvState.activeMeasureIdx);
+    });
+    root.querySelector('#song-step-prev')?.addEventListener('click', () => stepSongNote(-1));
+    root.querySelector('#song-step-next')?.addEventListener('click', () => stepSongNote(1));
+    root.querySelector('#song-atril-btn')?.addEventListener('click', () => {
+        gvState.atrilMode = !gvState.atrilMode;
+        document.body.classList.toggle('gv-atril-mode', gvState.atrilMode);
+        renderRepertoireView();
+    });
+    root.querySelector('#song-pdf-btn')?.addEventListener('click', () => exportCurrentSongToPdf(song, gvState.selectedTrackIdx, gvState.transpose, gvState.capo));
+    root.querySelector('#song-sync-perc-btn')?.addEventListener('click', () => {
+        gvState.syncPercussion = !gvState.syncPercussion;
+        renderRepertoireView();
+    });
+    root.querySelector('#song-capo-select')?.addEventListener('change', e => {
+        gvState.capo = parseInt(e.target.value, 10) || 0;
+        renderRepertoireView();
+    });
+    root.querySelector('#song-ramp-chk')?.addEventListener('change', e => {
+        gvState.loopAutoRamp = e.target.checked;
+        gvState.loopPassCount = 0;
+    });
+
+    root.querySelectorAll('[data-view-mode]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            gvState.viewMode = btn.dataset.viewMode;
+            renderRepertoireView();
+        });
+    });
+
+    root.querySelector('#tr-minus')?.addEventListener('click', () => { gvState.transpose = Math.max(-6, gvState.transpose - 1); renderRepertoireView(); });
+    root.querySelector('#tr-plus')?.addEventListener('click', () => { gvState.transpose = Math.min(6, gvState.transpose + 1); renderRepertoireView(); });
+    root.querySelector('#tr-reset')?.addEventListener('click', () => { gvState.transpose = 0; renderRepertoireView(); });
+
+    root.querySelector('#loop-set-a')?.addEventListener('click', () => {
+        gvState.settingLoopMode = gvState.settingLoopMode === 'A' ? null : 'A';
+        renderRepertoireView();
+    });
+    root.querySelector('#loop-set-b')?.addEventListener('click', () => {
+        gvState.settingLoopMode = gvState.settingLoopMode === 'B' ? null : 'B';
+        renderRepertoireView();
+    });
+    root.querySelector('#loop-clear')?.addEventListener('click', () => {
+        gvState.loopA = null; gvState.loopB = null; gvState.settingLoopMode = null;
+        renderRepertoireView();
+        updateStickyPlaybackBar();
+    });
+    root.querySelector('#song-countin-chk')?.addEventListener('change', e => { gvState.countIn = e.target.checked; });
+
+    root.querySelectorAll('[data-select-track]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            gvState.selectedTrackIdx = parseInt(btn.dataset.selectTrack, 10);
+            renderRepertoireView();
+        });
+    });
+    root.querySelectorAll('[data-mute-track]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const idx = parseInt(btn.dataset.muteTrack, 10);
+            if (gvState.mutedTracks.has(idx)) gvState.mutedTracks.delete(idx);
+            else gvState.mutedTracks.add(idx);
+            renderRepertoireView();
+        });
+    });
+
+    root.querySelectorAll('[data-section-idx]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            gvState.sectionRange = btn.dataset.sectionIdx;
+            const rng = getVisibleBarRange(song);
+            gvState.activeMeasureIdx = rng.start;
+            gvState.stepColIdx = 0;
+            renderRepertoireView();
+            updateStickyPlaybackBar();
+        });
+    });
+
+    // Render score grid & fretboard
+    const rng = getVisibleBarRange(song);
+    const scoreContainer = root.querySelector('#song-score-container');
+    renderSongScoreGrid(scoreContainer, song, {
+        trackIdx: gvState.selectedTrackIdx,
+        startBar: rng.start,
+        endBar: rng.end,
+        viewMode: gvState.viewMode,
+        transpose: gvState.transpose,
+        capo: gvState.capo,
+        loopA: gvState.loopA,
+        loopB: gvState.loopB,
+        activeMeasureIdx: gvState.activeMeasureIdx,
+        onMeasureClick: (mIdx) => {
+            if (gvState.settingLoopMode === 'A') {
+                gvState.loopA = mIdx;
+                gvState.settingLoopMode = 'B';
+                renderRepertoireView();
+                updateStickyPlaybackBar();
+                return;
+            }
+            if (gvState.settingLoopMode === 'B') {
+                gvState.loopB = mIdx;
+                gvState.settingLoopMode = null;
+                renderRepertoireView();
+                updateStickyPlaybackBar();
+                return;
+            }
+            gvState.activeMeasureIdx = mIdx;
+            gvState.stepColIdx = 0;
+            highlightActiveMeasureCard(mIdx, 0);
+            updateFretboardForColumn(song, mIdx, 0);
+            updateStickyPlaybackBar();
+        }
+    });
+
+    highlightScoreNote(gvState.activeMeasureIdx, gvState.stepColIdx);
+    updateFretboardForColumn(song, gvState.activeMeasureIdx, gvState.stepColIdx);
+    updateStickyPlaybackBar();
+}
+
+// --- 2. VISTA RITMOS Y ACORDES VALLENATOS ---
+function renderRhythmsView() {
+    const root = document.getElementById('rhythms-view');
+    if (!root) return;
+    const aire = VALLENATO_AIRES[gvState.selectedAire] || VALLENATO_AIRES.paseo;
+    const prog = aire.progressions[gvState.selectedProgIdx] || aire.progressions[0];
+
+    root.innerHTML = `
+        <section class="theme-panel rounded-xl p-4 space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                    <h2 class="text-xl font-extrabold theme-heading">🥁 Los 4 Aires del Vallenato</h2>
+                    <p class="text-xs theme-muted">Estudia el golpe de mano derecha, el bajo marcante y practica sobre la base vallenata.</p>
+                </div>
+                <button id="rhythm-play-btn" type="button" class="btn btn-primary btn-compact backing-play-btn">${gvBackingRunning ? '⏹️ Detener Base' : '🥁 Tocar Base'}</button>
+            </div>
+
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                ${Object.values(VALLENATO_AIRES).map(a => `
+                    <button type="button" data-pick-aire="${a.id}" class="p-2.5 rounded-xl border text-left transition-all ${a.id === aire.id ? 'border-amber-500 bg-amber-500/15' : 'theme-border hover:border-amber-500/50'}">
+                        <div class="text-base font-extrabold theme-heading">${a.icon} ${a.short}</div>
+                        <div class="text-[11px] theme-muted">${a.timeSignature} · ${a.bpmRange}</div>
+                    </button>
+                `).join('')}
+            </div>
+
+            <div class="p-3.5 rounded-xl border theme-border bg-slate-500/5 space-y-3">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <h3 class="text-base font-extrabold theme-heading">${aire.icon} ${aire.name} (${aire.timeSignature} · ${aire.defaultBpm} BPM)</h3>
+                    <span class="text-xs theme-muted">Ejemplos: <em>${aire.examples}</em></span>
+                </div>
+                <p class="text-xs theme-muted leading-relaxed">${aire.feel} ${aire.guitarRole}</p>
+
+                <div>
+                    <div class="text-xs font-bold theme-heading mb-1.5">Patrón de Guitarra Marcante (Mano Derecha):</div>
+                    <div class="grid grid-cols-4 sm:grid-cols-8 gap-1.5">
+                        ${aire.strumPattern.map(st => `
+                            <div class="strum-step-pill p-2 rounded-lg border theme-border text-center transition-all">
+                                <div class="text-[10px] font-mono theme-subtle">${st.beat}</div>
+                                <div class="text-lg font-extrabold theme-heading">${st.sym}</div>
+                                <div class="text-[9px] theme-muted leading-tight">${st.label}</div>
+                            </div>
+                        `).join('')}
+                    </div>
+                </div>
+
+                <div>
+                    <div class="text-xs font-bold theme-heading mb-1.5">Progresiones Típicas (toca para activar en la base):</div>
+                    <div class="flex flex-wrap gap-2">
+                        ${aire.progressions.map((p, idx) => `
+                            <button type="button" data-pick-prog="${idx}" class="pill-toggle-btn ${idx === gvState.selectedProgIdx ? 'active' : ''}">
+                                ${p.name}: <strong>${p.chords.map(c => formatChordDisplay(c, window.gvNamingMode)).join(' – ')}</strong>
+                            </button>
+                        `).join('')}
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <section class="theme-panel rounded-xl p-4 space-y-3 mt-4">
+            <div>
+                <h3 class="text-lg font-extrabold theme-heading">🎸 Diccionario de Acordes Vallenatos</h3>
+                <p class="text-xs theme-muted">Toca cualquier acorde para escucharlo en guitarra.</p>
+            </div>
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                ${VALLENATO_CHORDS.map((ch, idx) => `
+                    <button type="button" data-play-chord="${idx}" class="p-2.5 rounded-xl border theme-border hover:border-amber-500 transition-all text-center bg-slate-500/5">
+                        ${renderChordDiagramSVG(ch, window.gvNamingMode)}
+                        <div class="text-[11px] font-semibold theme-muted mt-0.5">${ch.name}</div>
+                    </button>
+                `).join('')}
+            </div>
+        </section>
+    `;
+
+    root.querySelector('#rhythm-play-btn')?.addEventListener('click', () => {
+        gvAwardXP(10, 'aire', aire.id);
+        toggleGvBackingTrack(aire.id, prog.chords);
+    });
+    root.querySelectorAll('[data-pick-aire]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            gvState.selectedAire = btn.dataset.pickAire;
+            gvState.selectedProgIdx = 0;
+            const nextAire = VALLENATO_AIRES[gvState.selectedAire];
+            const slider = document.getElementById('tempo-slider');
+            const disp = document.getElementById('tempo-display');
+            if (slider && nextAire) slider.value = String(nextAire.defaultBpm);
+            if (disp && nextAire) disp.textContent = String(nextAire.defaultBpm);
+            if (gvBackingRunning) startGvBackingTrack(gvState.selectedAire, nextAire.progressions[0].chords);
+            renderRhythmsView();
+        });
+    });
+    root.querySelectorAll('[data-pick-prog]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            gvState.selectedProgIdx = parseInt(btn.dataset.pickProg, 10);
+            const p = aire.progressions[gvState.selectedProgIdx];
+            gvAwardXP(5, 'aire', aire.id);
+            startGvBackingTrack(aire.id, p.chords);
+            renderRhythmsView();
+        });
+    });
+    root.querySelectorAll('[data-play-chord]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const ch = VALLENATO_CHORDS[parseInt(btn.dataset.playChord, 10)];
+            if (ch) playGuitarChordMidis(ch.midi, 1.1, 0.03);
+        });
+    });
+}
+
+// --- 3. VISTA ESCALAS Y PUNTEOS VALLENATOS ---
+function buildScaleGuitarSteps(scale, rootKey, zoneKey) {
+    const zone = GV_FRET_ZONES[zoneKey] || GV_FRET_ZONES.zone1;
+    const rootSemi = keyToSemitone(rootKey);
+    const baseMidi = 52 + ((rootSemi - 4 + 12) % 12); // around E3-Eb4
+
+    const pickPos = (midi, preferStr = null) => {
+        let best = { s: 1, f: 0, m: midi }, bestScore = 999;
+        GV_GUITAR_STRINGS.forEach(st => {
+            const f = midi - st.openMidi;
+            if (f >= zone.minFret && f <= zone.maxFret) {
+                const strPen = preferStr ? Math.abs(st.num - preferStr) * 3 : 0;
+                const score = Math.abs(f - (zone.minFret + zone.maxFret) / 2) + strPen;
+                if (score < bestScore) { bestScore = score; best = { s: st.num, f, m: midi }; }
+            }
+        });
+        // Fallback across whole neck if out of zone
+        if (bestScore === 999) {
+            GV_GUITAR_STRINGS.forEach(st => {
+                const f = midi - st.openMidi;
+                if (f >= 0 && f <= 17) {
+                    const score = Math.abs(f - zone.minFret);
+                    if (score < bestScore) { bestScore = score; best = { s: st.num, f, m: midi }; }
+                }
+            });
+        }
+        return best;
+    };
+
+    const majorScale = [0, 2, 4, 5, 7, 9, 11, 12, 14, 16, 17, 19, 21, 23, 24];
+    return scale.intervals.map((iv, idx) => {
+        const m1 = baseMidi + iv;
+        if (scale.isDoubleStop) {
+            const shiftDeg = scale.harmonyInterval === 6 ? 5 : 2;
+            const m2 = baseMidi + (majorScale[idx + shiftDeg] ?? (iv + 4));
+            const pHi = pickPos(m2, 1);
+            const pLo = pickPos(m1, pHi.s + (scale.harmonyInterval === 6 ? 2 : 1));
+            return { notes: [pLo, pHi], degree: scale.degrees[idx] || String(idx + 1) };
+        }
+        return { notes: [pickPos(m1)], degree: scale.degrees[idx] || String(idx + 1) };
+    });
+}
+
+function stopScalePlayback() {
+    gvState.scalePlaying = false;
+    if (gvState.scaleTimer) { clearTimeout(gvState.scaleTimer); gvState.scaleTimer = null; }
+}
+
+function renderScalesView() {
+    const root = document.getElementById('scales-view');
+    if (!root) return;
+    const scale = VALLENATO_SCALES.find(s => s.id === gvState.selectedScaleId) || VALLENATO_SCALES[0];
+    const zone = GV_FRET_ZONES[gvState.selectedScaleZone] || GV_FRET_ZONES.zone1;
+    const steps = buildScaleGuitarSteps(scale, gvState.selectedScaleKey, gvState.selectedScaleZone);
+    const preferFlat = ['F', 'Bb', 'Eb', 'Ab', 'Db'].includes(gvState.selectedScaleKey);
+
+    root.innerHTML = `
+        <section class="theme-panel rounded-xl p-4 space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                    <h2 class="text-xl font-extrabold theme-heading">🎼 Escalas y Punteos Vallenatos</h2>
+                    <p class="text-xs theme-muted">${scale.desc}</p>
+                </div>
+                <button id="scale-play-btn" type="button" class="btn btn-primary btn-compact">${gvState.scalePlaying ? '⏹️ Detener' : '▶️ Escuchar Escala'}</button>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div>
+                    <label class="text-xs font-semibold theme-muted block mb-1">Recurso / Escala</label>
+                    <select id="scale-select" class="w-full p-2 text-sm">
+                        ${VALLENATO_SCALES.map(s => `<option value="${s.id}" ${s.id === scale.id ? 'selected' : ''}>${s.name}</option>`).join('')}
+                    </select>
+                </div>
+                <div>
+                    <label class="text-xs font-semibold theme-muted block mb-1">Tonalidad</label>
+                    <select id="scale-key-select" class="w-full p-2 text-sm">
+                        ${ALL_KEYS.map(k => `<option value="${k}" ${k === gvState.selectedScaleKey ? 'selected' : ''}>${formatChordDisplay(k, window.gvNamingMode)}</option>`).join('')}
+                    </select>
+                </div>
+                <div>
+                    <label class="text-xs font-semibold theme-muted block mb-1">Zona del Diapasón</label>
+                    <select id="scale-zone-select" class="w-full p-2 text-sm">
+                        ${['zone1', 'zone2', 'zone3', 'zone4', 'all'].map(zk => `<option value="${zk}" ${zk === gvState.selectedScaleZone ? 'selected' : ''}>${GV_FRET_ZONES[zk].label}</option>`).join('')}
+                    </select>
+                </div>
+            </div>
+
+            <div id="scale-fretboard-box" class="p-3 rounded-xl border theme-border bg-slate-500/5"></div>
+
+            <div class="flex flex-wrap gap-2">
+                ${steps.map((st, idx) => {
+                    const noteNames = st.notes.map(n => formatNoteDisplay(n.m, window.gvNamingMode, false, preferFlat)).join(' + ');
+                    const tabTxt = st.notes.map(n => `C${n.s}·T${n.f}`).join(' / ');
+                    return `
+                        <button type="button" data-play-step="${idx}" class="scale-step-chip px-3 py-2 rounded-xl border theme-border hover:border-amber-500 text-center transition-all">
+                            <div class="text-[10px] font-bold text-amber-600 dark:text-amber-400">${st.degree}</div>
+                            <div class="text-sm font-extrabold theme-heading">${noteNames}</div>
+                            <div class="text-[10px] font-mono theme-muted">${tabTxt}</div>
+                        </button>
+                    `;
+                }).join('')}
+            </div>
+        </section>
+    `;
+
+    const allPositions = steps.flatMap(st => st.notes.map((n, ni) => ({ s: n.s, f: n.f, m: n.m, isPrimary: ni === 0 })));
+    const fbBox = root.querySelector('#scale-fretboard-box');
+    renderGuitarFretboard(fbBox, {
+        activePositions: allPositions,
+        minFret: zone.minFret,
+        maxFret: zone.maxFret,
+        namingMode: window.gvNamingMode,
+        preferFlat,
+        title: `${scale.name} en ${formatChordDisplay(gvState.selectedScaleKey, window.gvNamingMode)}`
+    });
+
+    root.querySelector('#scale-select')?.addEventListener('change', e => { stopScalePlayback(); gvState.selectedScaleId = e.target.value; renderScalesView(); });
+    root.querySelector('#scale-key-select')?.addEventListener('change', e => { stopScalePlayback(); gvState.selectedScaleKey = e.target.value; renderScalesView(); });
+    root.querySelector('#scale-zone-select')?.addEventListener('change', e => { stopScalePlayback(); gvState.selectedScaleZone = e.target.value; renderScalesView(); });
+
+    root.querySelectorAll('[data-play-step]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const st = steps[parseInt(btn.dataset.playStep, 10)];
+            if (st) {
+                playGuitarChordMidis(st.notes.map(n => n.m), 0.7, 0.012);
+                renderGuitarFretboard(fbBox, {
+                    activePositions: st.notes.map(n => ({ s: n.s, f: n.f, m: n.m, isPrimary: true })),
+                    ghostPositions: allPositions,
+                    minFret: zone.minFret,
+                    maxFret: zone.maxFret,
+                    namingMode: window.gvNamingMode,
+                    preferFlat,
+                    title: `Grado ${st.degree} · ${scale.name}`
+                });
+            }
+        });
+    });
+
+    root.querySelector('#scale-play-btn')?.addEventListener('click', () => {
+        if (gvState.scalePlaying) {
+            stopScalePlayback();
+            renderScalesView();
+            return;
+        }
+        ensureGvAudioReady().then(ok => {
+            if (!ok) return;
+            gvState.scalePlaying = true;
+            gvAwardXP(10, 'scale', scale.id);
+            const btn = root.querySelector('#scale-play-btn');
+            if (btn) btn.textContent = '⏹️ Detener';
+            let i = 0;
+            const playNext = () => {
+                if (!gvState.scalePlaying || i >= steps.length) {
+                    stopScalePlayback();
+                    if (btn) btn.textContent = '▶️ Escuchar Escala';
+                    return;
+                }
+                const st = steps[i];
+                playGuitarChordMidis(st.notes.map(n => n.m), 0.5, 0.01);
+                renderGuitarFretboard(fbBox, {
+                    activePositions: st.notes.map(n => ({ s: n.s, f: n.f, m: n.m, isPrimary: true })),
+                    ghostPositions: allPositions,
+                    minFret: zone.minFret,
+                    maxFret: zone.maxFret,
+                    namingMode: window.gvNamingMode,
+                    preferFlat,
+                    title: `Grado ${st.degree} · ${scale.name}`
+                });
+                const bpm = Number(document.getElementById('tempo-slider')?.value || 110);
+                i++;
+                gvState.scaleTimer = setTimeout(playNext, (60 / bpm) * 1000);
+            };
+            playNext();
+        });
+    });
+}
+
+// --- 4. PRÁCTICA GUIADA ---
+const GUIDED_STAGES = [
+    { title: '1. Lectura Lenta y Digitación', speed: 65, desc: 'Escucha y lee la tablatura al 65% del tempo original. Enfócate en colocar exactamente las cuerdas y trastes.' },
+    { title: '2. Bucle por Secciones (A–B)', speed: 80, desc: 'Activa el bucle en la sección actual (ej. INTRO) al 80% BPM hasta lograr fluidez sin pausas.' },
+    { title: '3. Velocidad Real del Tema', speed: 100, desc: 'Sube al 100% del tempo original manteniendo la claridad en terceras, sextas y ligados.' },
+    { title: '4. Ensamble con Base Vallenata', speed: 100, desc: 'Activa la Base Vallenata (Caja, Guacharaca, Bajo y Marcante) y toca el punteo encima.' }
+];
+
+function startGuidedPractice() {
+    gvState.guidedActive = true;
+    gvState.guidedStage = 0;
+    gvState.guidedRemainingSec = gvState.guidedMinutes * 60;
+    if (gvState.guidedClockId) clearInterval(gvState.guidedClockId);
+    gvState.guidedClockId = setInterval(() => {
+        if (!gvState.guidedActive) return;
+        gvState.guidedRemainingSec = Math.max(0, gvState.guidedRemainingSec - 1);
+        const timerEl = document.getElementById('guided-timer-disp');
+        if (timerEl) {
+            const m = Math.floor(gvState.guidedRemainingSec / 60);
+            const s = String(gvState.guidedRemainingSec % 60).padStart(2, '0');
+            timerEl.textContent = `${m}:${s}`;
+        }
+    }, 1000);
+    applyGuidedStage(0);
+    switchGvTab('repertoire');
+}
+
+function stopGuidedPractice() {
+    gvState.guidedActive = false;
+    if (gvState.guidedClockId) { clearInterval(gvState.guidedClockId); gvState.guidedClockId = null; }
+    const bar = document.getElementById('guided-session-bar');
+    if (bar) bar.classList.add('hidden');
+}
+
+function applyGuidedStage(stageIdx) {
+    gvState.guidedStage = Math.max(0, Math.min(GUIDED_STAGES.length - 1, stageIdx));
+    const st = GUIDED_STAGES[gvState.guidedStage];
+    gvState.speedPct = st.speed;
+    const song = getActiveSong();
+    if (song && gvState.guidedStage === 1 && song.sections && song.sections.length) {
+        gvState.sectionRange = '0';
+        const rng = getVisibleBarRange(song);
+        gvState.loopA = rng.start;
+        gvState.loopB = rng.end;
+    }
+    syncTempoSliderWithSong();
+    renderGuidedBar();
+    renderRepertoireView();
+}
+
+function renderGuidedBar() {
+    const bar = document.getElementById('guided-session-bar');
+    if (!bar) return;
+    if (!gvState.guidedActive) { bar.classList.add('hidden'); return; }
+    bar.classList.remove('hidden');
+    const st = GUIDED_STAGES[gvState.guidedStage];
+    const song = getActiveSong();
+    const m = Math.floor(gvState.guidedRemainingSec / 60);
+    const s = String(gvState.guidedRemainingSec % 60).padStart(2, '0');
+
+    bar.innerHTML = `
+        <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="min-w-0">
+                <div class="flex items-center gap-2 flex-wrap">
+                    <span class="px-2 py-0.5 rounded-full text-[11px] font-extrabold bg-amber-500 text-white">🎓 Práctica Guiada</span>
+                    <span class="text-xs sm:text-sm font-extrabold theme-heading">${st.title}</span>
+                    <span id="guided-timer-disp" class="font-mono text-xs font-bold px-2 py-0.5 rounded bg-slate-500/15 theme-heading">${m}:${s}</span>
+                </div>
+                <p class="text-xs theme-muted mt-1">${song ? `<strong>${song.title}</strong> · ` : ''}${st.desc}</p>
+            </div>
+            <div class="flex items-center gap-1.5">
+                <button id="guided-prev-btn" type="button" class="btn btn-secondary btn-compact" ${gvState.guidedStage === 0 ? 'disabled' : ''}>← Ant.</button>
+                <button id="guided-next-btn" type="button" class="btn btn-primary btn-compact">${gvState.guidedStage < GUIDED_STAGES.length - 1 ? 'Siguiente Paso →' : '✅ Completar (+50 XP)'}</button>
+                <button id="guided-exit-btn" type="button" class="btn btn-secondary btn-compact">✕</button>
+            </div>
+        </div>
+    `;
+    bar.querySelector('#guided-prev-btn')?.addEventListener('click', () => applyGuidedStage(gvState.guidedStage - 1));
+    bar.querySelector('#guided-next-btn')?.addEventListener('click', () => {
+        gvAwardXP(25, 'guided');
+        if (gvState.guidedStage < GUIDED_STAGES.length - 1) applyGuidedStage(gvState.guidedStage + 1);
+        else { gvAwardXP(50, 'guided'); stopGuidedPractice(); openGvAnalyticsModal(); }
+    });
+    bar.querySelector('#guided-exit-btn')?.addEventListener('click', stopGuidedPractice);
+}
+
+// --- 5. ENTRENAMIENTO AUDITIVO VALLENATO ---
+const EAR_INTERVALS = [
+    { name: '3.ª Menor (Punteo Menor)', semis: 3 },
+    { name: '3.ª Mayor (Punteo Mayor)', semis: 4 },
+    { name: '4.ª Justa', semis: 5 },
+    { name: '5.ª Justa (Bajo Vallenato)', semis: 7 },
+    { name: '6.ª Mayor (Punteo Romántico)', semis: 9 },
+    { name: '8.ª Justa (Octava)', semis: 12 }
+];
+
+function generateEarQuestion() {
+    const cat = gvState.earCategory === 'all'
+        ? ['aires', 'intervals'][Math.floor(Math.random() * 2)]
+        : gvState.earCategory;
+
+    if (cat === 'aires') {
+        const list = Object.values(VALLENATO_AIRES);
+        const answer = list[Math.floor(Math.random() * list.length)];
+        return {
+            type: 'aires',
+            prompt: 'Escucha el ritmo y reconoce cuál de los 4 Aires Vallenatos está sonando:',
+            answerId: answer.id,
+            options: list.map(a => ({ id: a.id, label: `${a.icon} ${a.name} (${a.timeSignature})` })),
+            play: () => {
+                startGvBackingTrack(answer.id, answer.progressions[0].chords, answer.defaultBpm);
+                setTimeout(() => stopGvBackingTrack(), 3800);
+            }
+        };
+    }
+
+    // Intervals on guitar
+    const answer = EAR_INTERVALS[Math.floor(Math.random() * EAR_INTERVALS.length)];
+    const rootMidi = 52 + Math.floor(Math.random() * 10);
+    const shuffled = [...EAR_INTERVALS].sort(() => Math.random() - 0.5).slice(0, 4);
+    if (!shuffled.some(o => o.name === answer.name)) shuffled[0] = answer;
+    shuffled.sort(() => Math.random() - 0.5);
+
+    return {
+        type: 'intervals',
+        prompt: 'Escucha el intervalo melódico y armónico en guitarra:',
+        answerId: answer.name,
+        options: shuffled.map(o => ({ id: o.name, label: o.name })),
+        play: () => {
+            ensureGvAudioReady().then(ok => {
+                if (!ok) return;
+                playGuitarMidiNote(rootMidi, 0.55, 0.85, 0);
+                playGuitarMidiNote(rootMidi + answer.semis, 0.65, 0.85, 0.45);
+                playGuitarChordMidis([rootMidi, rootMidi + answer.semis], 0.9, 0.015);
+            });
+        }
+    };
+}
+
+function renderEarTrainerView() {
+    const scoreEl = document.getElementById('ear-trainer-score');
+    const attEl = document.getElementById('ear-trainer-attempts');
+    const optsEl = document.getElementById('ear-trainer-options');
+    const fbEl = document.getElementById('ear-trainer-feedback');
+    const replayBtn = document.getElementById('ear-trainer-replay-btn');
+    const badge = document.getElementById('ear-trainer-context-badge');
+
+    if (scoreEl) scoreEl.textContent = String(gvState.earScore);
+    if (attEl) attEl.textContent = String(gvState.earAttempts);
+    if (badge) badge.textContent = gvState.earCurrentQ ? gvState.earCurrentQ.prompt : 'Toca "Escuchar y Jugar" para iniciar';
+
+    document.querySelectorAll('#ear-category-strip [data-ear-cat]').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.earCat === gvState.earCategory);
+    });
+
+    if (!optsEl) return;
+    if (!gvState.earCurrentQ) {
+        optsEl.innerHTML = '';
+        if (replayBtn) replayBtn.classList.add('hidden');
+        return;
+    }
+
+    if (replayBtn) replayBtn.classList.remove('hidden');
+    optsEl.innerHTML = gvState.earCurrentQ.options.map(opt => `
+        <button type="button" data-ear-opt="${opt.id}" class="btn btn-secondary py-3 text-sm font-bold">${opt.label}</button>
+    `).join('');
+
+    optsEl.querySelectorAll('[data-ear-opt]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            if (gvState.earAnswered) return;
+            gvState.earAnswered = true;
+            gvState.earAttempts++;
+            const chosen = btn.dataset.earOpt;
+            const ok = chosen === gvState.earCurrentQ.answerId;
+            if (ok) gvState.earScore++;
+            gvRecordEarResult(ok);
+
+            if (fbEl) {
+                fbEl.textContent = ok ? '✅ ¡Correcto! +15 XP' : `❌ Era: ${gvState.earCurrentQ.options.find(o => o.id === gvState.earCurrentQ.answerId)?.label || gvState.earCurrentQ.answerId}`;
+                fbEl.className = `min-h-6 font-bold text-sm sm:text-base ${ok ? 'text-emerald-600' : 'text-rose-600'}`;
+            }
+            if (scoreEl) scoreEl.textContent = String(gvState.earScore);
+            if (attEl) attEl.textContent = String(gvState.earAttempts);
+        });
+    });
+}
