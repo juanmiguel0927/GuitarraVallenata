@@ -531,7 +531,8 @@ function main() {
 // y ejecuta: node scripts/build-temas.js
 // También puedes cargar archivos .xml / .musicxml directamente desde la app.
 
-const VALLENATO_SONGS = ${JSON.stringify(songs)};
+window.VALLENATO_SONGS = ${JSON.stringify(songs)};
+const VALLENATO_SONGS = window.VALLENATO_SONGS;
 `;
 
     fs.writeFileSync(OUTPUT_PATH, outJs, 'utf8');

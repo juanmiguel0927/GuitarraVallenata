@@ -110,7 +110,10 @@ function initGvIntroAndWelcome() {
 
 async function initGvApp() {
     // Load pre-compiled offline songs + user-imported songs from IndexedDB
-    window.gvAllSongs = Array.isArray(window.VALLENATO_SONGS) ? [...window.VALLENATO_SONGS] : [];
+    const builtInSongs = (typeof VALLENATO_SONGS !== 'undefined' && Array.isArray(VALLENATO_SONGS))
+        ? VALLENATO_SONGS
+        : (Array.isArray(window.VALLENATO_SONGS) ? window.VALLENATO_SONGS : []);
+    window.gvAllSongs = [...builtInSongs];
     if (window.gvSongStorage) {
         try {
             const custom = await window.gvSongStorage.loadCustomSongs();

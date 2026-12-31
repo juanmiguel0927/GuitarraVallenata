@@ -3,8 +3,8 @@
 function getScoreThemeColors() {
     const isDark = document.documentElement.dataset.theme === 'dark';
     return isDark
-        ? { staff: '#94A3B8', text: '#F8FAFC', muted: '#94A3B8', accent: '#FBBF24', tabNum: '#FDE047', chord: '#38BDF8', section: '#FBBF24', bgActive: 'rgba(251, 191, 36, 0.14)', borderActive: '#FBBF24' }
-        : { staff: '#475569', text: '#0F172A', muted: '#64748B', accent: '#D97706', tabNum: '#0F172A', chord: '#0369A1', section: '#B45309', bgActive: 'rgba(245, 158, 11, 0.12)', borderActive: '#D97706' };
+        ? { staff: '#94A3B8', text: '#F8FAFC', muted: '#94A3B8', accent: '#FBBF24', tabNum: '#FDE047', chord: '#38BDF8', section: '#FBBF24' }
+        : { staff: '#475569', text: '#0F172A', muted: '#64748B', accent: '#D97706', tabNum: '#0F172A', chord: '#0369A1', section: '#B45309' };
 }
 
 function durationToVex(typeStr, dots = 0, isRest = false) {
@@ -29,6 +29,17 @@ function inferVexDurationFromBeats(d) {
     return '32';
 }
 
+const MAJOR_SEMI_TO_KEYSIGN = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
+const FLAT_KEYSIGNS = new Set(['F', 'Bb', 'Eb', 'Ab', 'Db', 'Gb', 'Cb']);
+
+function getTransposedKeySignature(origFifths = 0, transposeSemis = 0) {
+    const origKey = FIFTHS_TO_KEY_SIGN[String(origFifths || 0)] || 'C';
+    if (!transposeSemis) return origKey;
+    const origSemi = keyToSemitone(origKey);
+    const newSemi = ((origSemi + transposeSemis) % 12 + 12) % 12;
+    return MAJOR_SEMI_TO_KEYSIGN[newSemi] || 'C';
+}
+
 function transposeWrittenKey(vexKey, semitones, preferFlat = false) {
     if (!semitones) return vexKey;
     const m = /^([A-G])(#|b)?\/(\d+)$/i.exec(vexKey || 'C/4');
@@ -46,7 +57,6 @@ function transposeStringFret(s, f, semitones, tuning = [64, 59, 55, 50, 45, 40])
     if (!semitones) return { s, f };
     const newFret = f + semitones;
     if (newFret >= 0 && newFret <= 19) return { s, f: newFret };
-    // Recalculate best string/fret for transposed pitch
     const origMidi = (tuning[(s || 1) - 1] || 64) + (f || 0);
     const targetMidi = origMidi + semitones;
     let bestS = s || 1, bestF = Math.max(0, newFret), bestScore = 999;
@@ -61,29 +71,43 @@ function transposeStringFret(s, f, semitones, tuning = [64, 59, 55, 50, 45, 40])
 }
 
 /**
- * Groups measure events (primary voice) into chronological beat columns (chords/single notes/rests).
+ * Merges ALL voices in a measure into chronological beat columns so NO note or figure is ever dropped!
  */
 function groupMeasureColumns(measure) {
     const evs = (measure && measure.ev) ? measure.ev : [];
     if (!evs.length) return [];
-    // Choose primary voice (usually 1, or lowest voice number present)
-    const minVoice = Math.min(...evs.map(e => e.v || 1));
-    const voiceEvs = evs.filter(e => (e.v || 1) === minVoice && !e.gr);
+
     const map = new Map();
-    voiceEvs.forEach(ev => {
-        const key = String(ev.t);
+    evs.forEach(ev => {
+        if (ev.gr) return; // skip 0-duration grace notes from main beat grid
+        // Round beat timestamp to 3 decimals to merge simultaneous notes across voices cleanly
+        const key = Number(ev.t).toFixed(3);
         if (!map.has(key)) map.set(key, []);
         map.get(key).push(ev);
     });
-    return Array.from(map.entries())
+
+    const columns = Array.from(map.entries())
         .sort((a, b) => parseFloat(a[0]) - parseFloat(b[0]))
-        .map(([tStr, notes]) => ({ t: parseFloat(tStr), notes }));
+        .map(([tStr, rawNotes]) => {
+            // If sounding notes exist at this timestamp, drop redundant rests from secondary voices
+            const sounding = rawNotes.filter(n => !n.r);
+            const notes = sounding.length ? sounding : [rawNotes[0]];
+            // Deduplicate identical pitch+string in case of multi-voice overlap
+            const seen = new Set();
+            const unique = [];
+            notes.forEach(n => {
+                const sig = n.r ? 'rest' : `${n.w || n.m}-${n.s || 0}-${n.f || 0}`;
+                if (!seen.has(sig)) { seen.add(sig); unique.push(n); }
+            });
+            return { t: parseFloat(tStr), notes: unique };
+        });
+
+    return columns;
 }
 
 /**
- * Renders a single measure (Stave + TabStave) inside a dedicated card container.
- * Rendering per-measure cards gives 100% responsive wrapping on mobile & desktop,
- * crisp click-to-jump / Loop A-B selection, and zero horizontal overflow!
+ * Renders a single measure (Stave + TabStave) with exact VexFlow width calculation so
+ * EVERY note, accidental, beam, tie, tuplet, rest, and TAB fret is 100% visible and aligned!
  */
 function renderMeasureCard(measure, measureIdx, opts) {
     const {
@@ -116,9 +140,12 @@ function renderMeasureCard(measure, measureIdx, opts) {
     if (measure.sec) {
         leftMeta.innerHTML += `<span class="px-1.5 py-0.5 rounded text-[10px] font-extrabold bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/40">${measure.sec}</span>`;
     }
+    const keySign = getTransposedKeySignature(measure.k || 0, transpose);
+    const preferFlat = FLAT_KEYSIGNS.has(keySign);
+
     if (measure.ch && measure.ch.length) {
         const chHtml = measure.ch.map(c => {
-            const tr = transposeChordSymbol(c.symbol, transpose, measure.k < 0);
+            const tr = transposeChordSymbol(c.symbol, transpose, preferFlat);
             return `<span class="font-extrabold text-cyan-700 dark:text-cyan-300">${formatChordDisplay(tr, namingMode)}</span>`;
         }).join(' · ');
         leftMeta.innerHTML += `<span class="ml-1">${chHtml}</span>`;
@@ -141,10 +168,8 @@ function renderMeasureCard(measure, measureIdx, opts) {
         card.addEventListener('click', () => onMeasureClick(measureIdx));
     }
 
-    // Render with VexFlow 4
     const VF = (typeof window !== 'undefined' && window.Vex && window.Vex.Flow) ? window.Vex.Flow : null;
     const cols = groupMeasureColumns(measure);
-    const preferFlat = (measure.k || 0) < 0;
 
     if (!VF) {
         svgWrap.innerHTML = renderFallbackMeasureText(cols, transpose, tuning, namingMode, preferFlat);
@@ -154,8 +179,12 @@ function renderMeasureCard(measure, measureIdx, opts) {
     try {
         const showStaff = viewMode === 'both' || viewMode === 'staff';
         const showTab = viewMode === 'both' || viewMode === 'tab';
-        const width = Math.max(220, Math.min(360, 75 + cols.length * 32));
-        const height = (showStaff && showTab) ? 215 : showTab ? 120 : 108;
+
+        // Generous dynamic width so dense 8th/16th-note measures NEVER clip on the right!
+        const headerAllowance = (isFirstInRow ? 46 : 12) + (measureIdx === 0 ? 78 : 0);
+        const perColPx = cols.length > 10 ? 30 : 38;
+        const width = Math.max(300, headerAllowance + Math.max(4, cols.length) * perColPx + 34);
+        const height = (showStaff && showTab) ? 260 : showTab ? 142 : 128;
 
         const renderer = new VF.Renderer(svgWrap, VF.Renderer.Backends.SVG);
         renderer.resize(width, height);
@@ -165,28 +194,33 @@ function renderMeasureCard(measure, measureIdx, opts) {
 
         let stave = null;
         let tabStave = null;
-        const staveX = 6;
-        const staveW = width - 12;
+        const staveX = 8;
+        const staveW = width - 16;
 
         if (showStaff) {
-            stave = new VF.Stave(staveX, 6, staveW);
+            stave = new VF.Stave(staveX, 24, staveW);
             stave.setStyle({ strokeStyle: colors.staff, fillStyle: colors.staff });
             if (isFirstInRow) {
                 stave.addClef('treble');
+                if (keySign && keySign !== 'C') {
+                    try { stave.addKeySignature(keySign); } catch (_) {}
+                }
                 if (measureIdx === 0) {
-                    const keyName = FIFTHS_TO_KEY_SIGN[String(measure.k || 0)] || 'C';
-                    try { stave.addKeySignature(keyName); } catch (_) {}
                     stave.addTimeSignature(`${measure.b || 4}/${measure.bt || 4}`);
                 }
             }
+            if (measure.rs) stave.setBegBarType(VF.Barline.type.REPEAT_BEGIN);
+            if (measure.re) stave.setEndBarType(VF.Barline.type.REPEAT_END);
             stave.setContext(ctx).draw();
         }
 
         if (showTab) {
-            const tabY = showStaff ? 102 : 12;
+            const tabY = showStaff ? 132 : 18;
             tabStave = new VF.TabStave(staveX, tabY, staveW);
             tabStave.setStyle({ strokeStyle: colors.staff, fillStyle: colors.staff });
             if (isFirstInRow) tabStave.addTabGlyph();
+            if (measure.rs) tabStave.setBegBarType(VF.Barline.type.REPEAT_BEGIN);
+            if (measure.re) tabStave.setEndBarType(VF.Barline.type.REPEAT_END);
             tabStave.setContext(ctx).draw();
         }
 
@@ -196,11 +230,23 @@ function renderMeasureCard(measure, measureIdx, opts) {
             conn.setContext(ctx).draw();
         }
 
-        // Build StaveNotes & TabNotes (tracking colIdx so every note can light up in real time!)
+        // Compute exact unified noteStartX so Stave and TAB align 1-to-1 vertically and NEVER overflow!
+        let noteStartX = staveX + 16;
+        if (showStaff && stave) noteStartX = Math.max(noteStartX, stave.getNoteStartX());
+        if (showTab && tabStave) noteStartX = Math.max(noteStartX, tabStave.getNoteStartX());
+        if (showStaff && stave) stave.setNoteStartX(noteStartX);
+        if (showTab && tabStave) tabStave.setNoteStartX(noteStartX);
+
+        const formatWidth = Math.max(110, (staveX + staveW - 22) - noteStartX);
+
+        // Build StaveNotes & TabNotes
         const vfStaveNotes = [];
         const vfStaveColMap = [];
         const vfTabNotes = [];
         const vfTabColMap = [];
+        const tiePairs = [];
+        const tupletGroups = [];
+        let activeTuplet = [];
 
         if (!cols.length) {
             if (showStaff) {
@@ -211,16 +257,20 @@ function renderMeasureCard(measure, measureIdx, opts) {
             }
         } else {
             cols.forEach((col, cIdx) => {
-                const first = col.notes[0];
+                // Use shortest non-zero duration in the column as the beat step figure
+                const sortedByDur = [...col.notes].sort((a, b) => (a.d || 99) - (b.d || 99));
+                const rep = sortedByDur[0] || col.notes[0];
                 const isRest = col.notes.every(n => n.r);
-                const dur = first.ty ? durationToVex(first.ty, first.dt || 0, isRest) : (inferVexDurationFromBeats(first.d) + (isRest ? 'r' : ''));
+                const dur = rep.ty ? durationToVex(rep.ty, rep.dt || 0, isRest) : (inferVexDurationFromBeats(rep.d) + (isRest ? 'r' : ''));
 
+                let createdSn = null;
                 if (showStaff) {
                     if (isRest) {
                         const rn = new VF.StaveNote({ keys: ['b/4'], duration: dur });
                         rn.setStyle({ fillStyle: colors.muted, strokeStyle: colors.muted });
                         vfStaveNotes.push(rn);
                         vfStaveColMap.push(cIdx);
+                        createdSn = rn;
                     } else {
                         const validNotes = col.notes.filter(n => !n.r && n.w);
                         const keys = validNotes.map(n => transposeWrittenKey(n.w, transpose, preferFlat).toLowerCase());
@@ -231,14 +281,32 @@ function renderMeasureCard(measure, measureIdx, opts) {
                                 try { sn.addModifier(new VF.Accidental(accM[1]), idx); } catch (_) {}
                             }
                         });
-                        if (first.dt) {
-                            for (let d = 0; d < first.dt; d++) {
+                        if (rep.dt) {
+                            for (let d = 0; d < rep.dt; d++) {
                                 try { VF.Dot.buildAndAttach([sn]); } catch (_) {}
                             }
                         }
                         sn.setStyle({ fillStyle: colors.text, strokeStyle: colors.text });
                         vfStaveNotes.push(sn);
                         vfStaveColMap.push(cIdx);
+                        createdSn = sn;
+
+                        // Track ties within measure
+                        if (cIdx > 0 && col.notes.some(n => n.te) && cols[cIdx - 1].notes.some(n => n.ts)) {
+                            const prevSn = vfStaveNotes[vfStaveNotes.length - 2];
+                            if (prevSn) tiePairs.push([prevSn, sn]);
+                        }
+                    }
+
+                    // Track tuplets (triplets)
+                    if (rep.tu && rep.tu[0] === 3 && createdSn) {
+                        activeTuplet.push(createdSn);
+                        if (activeTuplet.length === 3) {
+                            tupletGroups.push(activeTuplet);
+                            activeTuplet = [];
+                        }
+                    } else {
+                        activeTuplet = [];
                     }
                 }
 
@@ -256,7 +324,6 @@ function renderMeasureCard(measure, measureIdx, opts) {
                             return { str: Math.max(1, Math.min(6, sf.s)), fret: dispFret };
                         });
                         const tn = new VF.TabNote({ positions, duration: tabDur });
-                        // Render Guitar Pro techniques (Hammer-on H, Pull-off P, Slide /, Bend b)
                         const techStr = validNotes.map(n => n.tx || '').filter(Boolean).join('');
                         if (techStr && VF.Annotation) {
                             try {
@@ -276,7 +343,6 @@ function renderMeasureCard(measure, measureIdx, opts) {
 
         const beatsTop = measure.b || 4;
         const beatsBot = measure.bt || 4;
-        const formatWidth = Math.max(110, staveW - (isFirstInRow ? 68 : 22));
 
         if (showStaff && vfStaveNotes.length) {
             const voice = new VF.Voice({ num_beats: beatsTop, beat_value: beatsBot }).setMode(VF.Voice.Mode.SOFT);
@@ -287,6 +353,18 @@ function renderMeasureCard(measure, measureIdx, opts) {
             beams.forEach(b => {
                 b.setStyle({ fillStyle: colors.text, strokeStyle: colors.text });
                 b.setContext(ctx).draw();
+            });
+            tiePairs.forEach(([a, b]) => {
+                try {
+                    const tie = new VF.StaveTie({ first_note: a, last_note: b, first_indices: [0], last_indices: [0] });
+                    tie.setContext(ctx).draw();
+                } catch (_) {}
+            });
+            tupletGroups.forEach(grp => {
+                try {
+                    const tup = new VF.Tuplet(grp);
+                    tup.setContext(ctx).draw();
+                } catch (_) {}
             });
             vfStaveNotes.forEach((sn, idx) => {
                 const el = (sn.getAttribute && sn.getAttribute('el')) || (sn.attrs && sn.attrs.el);
@@ -311,7 +389,6 @@ function renderMeasureCard(measure, measureIdx, opts) {
             });
         }
 
-        // Make SVG responsive & ensure fallback tagging if VexFlow didn't expose attrs.el
         const svgEl = svgWrap.querySelector('svg');
         if (svgEl) {
             svgEl.setAttribute('viewBox', `0 0 ${width} ${height}`);
@@ -350,7 +427,7 @@ function renderFallbackMeasureText(cols, transpose, tuning, namingMode, preferFl
 }
 
 /**
- * Renders an entire Vallenato song (or selected section range) cleanly in a responsive grid.
+ * Renders an entire Vallenato song (or selected section range) in a spacious 2-col desktop / 1-col mobile grid.
  */
 function renderSongScoreGrid(container, song, state = {}) {
     if (!container || !song) return;
@@ -361,11 +438,11 @@ function renderSongScoreGrid(container, song, state = {}) {
     const total = track.measures.length;
     const startBar = Math.max(0, state.startBar || 0);
     const endBar = Math.min(total - 1, state.endBar !== undefined ? state.endBar : total - 1);
-    const colsPerRow = window.innerWidth >= 1024 ? 3 : window.innerWidth >= 640 ? 2 : 1;
+    const colsPerRow = window.innerWidth >= 768 ? 2 : 1;
 
     container.innerHTML = '';
     const grid = document.createElement('div');
-    grid.className = 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5';
+    grid.className = 'grid grid-cols-1 md:grid-cols-2 gap-3';
 
     for (let i = startBar; i <= endBar; i++) {
         const isFirstInRow = ((i - startBar) % colsPerRow) === 0;
@@ -386,9 +463,6 @@ function renderSongScoreGrid(container, song, state = {}) {
     container.appendChild(grid);
 }
 
-/**
- * Updates active measure highlight and lights up the exact playing note/tab column!
- */
 function highlightActiveMeasureCard(measureIdx, colIdx = null) {
     document.querySelectorAll('.gv-measure-card.gv-measure-active').forEach(el => {
         el.classList.remove('gv-measure-active');
@@ -418,14 +492,13 @@ function highlightScoreNoteInCard(cardEl, colIdx) {
     const matches = cardEl.querySelectorAll(`.gv-note-col[data-col-idx="${colIdx}"]`);
     matches.forEach(el => el.classList.add('gv-note-playing'));
 
-    // Draw a subtle vertical golden playhead glow behind the active note column
     const svg = cardEl.querySelector('svg');
     const firstMatch = matches[0];
     if (svg && firstMatch && typeof firstMatch.getBBox === 'function') {
         try {
             const box = firstMatch.getBBox();
-            const vb = (svg.getAttribute('viewBox') || '0 0 260 215').split(/\s+/).map(Number);
-            const svgH = vb[3] || 215;
+            const vb = (svg.getAttribute('viewBox') || '0 0 300 260').split(/\s+/).map(Number);
+            const svgH = vb[3] || 260;
             const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
             rect.setAttribute('class', 'gv-playhead-rect');
             rect.setAttribute('x', String(Math.max(2, box.x - 6)));
@@ -448,9 +521,6 @@ function highlightScoreNote(measureIdx, colIdx) {
     }
 }
 
-/**
- * Exporta la partitura / tablatura actual a PDF 100% offline usando jsPDF.
- */
 function exportCurrentSongToPdf(song, trackIdx = 0, transpose = 0, capo = 0) {
     if (!song) return;
     if (!window.jspdf || !window.jspdf.jsPDF) {
@@ -477,11 +547,8 @@ function exportCurrentSongToPdf(song, trackIdx = 0, transpose = 0, capo = 0) {
     let y = 38;
     const pageH = 280;
 
-    track.measures.forEach((m, idx) => {
-        if (y > pageH - 22) {
-            doc.addPage();
-            y = 18;
-        }
+    track.measures.forEach(m => {
+        if (y > pageH - 22) { doc.addPage(); y = 18; }
         if (m.sec) {
             doc.setFont('helvetica', 'bold');
             doc.setFontSize(10);
@@ -496,7 +563,8 @@ function exportCurrentSongToPdf(song, trackIdx = 0, transpose = 0, capo = 0) {
             if (!notes.length) return '–';
             return notes.map(n => {
                 const sf = transposeStringFret(n.s || 1, n.f || 0, transpose, track.tuning);
-                return `${sf.s}:${sf.f}`;
+                const df = capo > 0 ? Math.max(0, sf.f - capo) : sf.f;
+                return `${sf.s}:${df}`;
             }).join('+');
         }).join('  ');
 

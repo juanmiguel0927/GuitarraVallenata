@@ -452,11 +452,23 @@ function renderRepertoireView() {
                 </div>
 
                 <div class="flex flex-wrap items-center gap-1.5">
-                    <span class="font-semibold theme-muted">Tono:</span>
-                    <button id="tr-minus" type="button" class="btn btn-secondary btn-compact px-2">−</button>
-                    <span class="font-mono font-bold theme-heading px-1">${gvState.transpose > 0 ? '+' : ''}${gvState.transpose} st</span>
-                    <button id="tr-plus" type="button" class="btn btn-secondary btn-compact px-2">+</button>
-                    ${gvState.transpose !== 0 ? `<button id="tr-reset" type="button" class="pill-toggle-btn">0</button>` : ''}
+                    <span class="font-semibold theme-muted">Tonalidad:</span>
+                    <button id="tr-minus" type="button" class="btn btn-secondary btn-compact px-2" title="Bajar 1 semitono">−</button>
+                    <select id="song-key-select" class="p-1 text-xs font-bold rounded-lg border theme-border" title="Cambiar tonalidad del tema">
+                        ${ALL_KEYS.map(k => {
+                            const origSemi = keyToSemitone(song.key);
+                            const targetSemi = keyToSemitone(k);
+                            let diff = (targetSemi - origSemi + 12) % 12;
+                            if (diff > 6) diff -= 12;
+                            const isMinor = /m$/.test(song.key || '');
+                            const labelKey = formatChordDisplay(k + (isMinor ? 'm' : ''), window.gvNamingMode);
+                            const isCur = diff === gvState.transpose;
+                            const isOrig = diff === 0;
+                            return `<option value="${diff}" ${isCur ? 'selected' : ''}>${labelKey}${isOrig ? ' (Original)' : ` (${diff > 0 ? '+' : ''}${diff} st)`}</option>`;
+                        }).join('')}
+                    </select>
+                    <button id="tr-plus" type="button" class="btn btn-secondary btn-compact px-2" title="Subir 1 semitono">+</button>
+                    ${gvState.transpose !== 0 ? `<button id="tr-reset" type="button" class="pill-toggle-btn" title="Volver al tono original">Original</button>` : ''}
                     <select id="song-capo-select" class="p-1 text-xs rounded-lg border theme-border ml-1" title="Capotraste (Ceja)">
                         ${[0, 1, 2, 3, 4, 5, 6, 7].map(c => `<option value="${c}" ${gvState.capo === c ? 'selected' : ''}>${c === 0 ? 'Sin Capo' : `Capo Tr.${c}`}</option>`).join('')}
                     </select>
@@ -615,6 +627,10 @@ function renderRepertoireView() {
     root.querySelector('#tr-minus')?.addEventListener('click', () => { gvState.transpose = Math.max(-6, gvState.transpose - 1); renderRepertoireView(); });
     root.querySelector('#tr-plus')?.addEventListener('click', () => { gvState.transpose = Math.min(6, gvState.transpose + 1); renderRepertoireView(); });
     root.querySelector('#tr-reset')?.addEventListener('click', () => { gvState.transpose = 0; renderRepertoireView(); });
+    root.querySelector('#song-key-select')?.addEventListener('change', e => {
+        gvState.transpose = parseInt(e.target.value, 10) || 0;
+        renderRepertoireView();
+    });
 
     root.querySelector('#loop-set-a')?.addEventListener('click', () => {
         gvState.settingLoopMode = gvState.settingLoopMode === 'A' ? null : 'A';
