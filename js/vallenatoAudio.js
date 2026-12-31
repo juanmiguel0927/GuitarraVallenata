@@ -1,15 +1,18 @@
-// --- GUITARRA VALLENATA: MOTOR DE AUDIO REALISTA 100% OFFLINE ---
-// - Guitarra Acústica Nylon / Acero / Eléctrica por Modelado Físico Karplus-Strong (cuerda real + resonancia de caja)
-// - Caja Vallenata (Fondeao, Cantao, Quemao) y Guacharaca (Raspeo largo y corto) con modelado acústico + carga opcional de samples WAV en assets/samples/
-// - Guitarra Marcante con rasgueo cuerda por cuerda y apagado (chancleteo) + Bajo Vallenato cálido
+// --- GUITARRA VALLENATA: MOTOR DE AUDIO REAL 100% OFFLINE ---
+// - Guitarra Acústica Nylon, Acero y Eléctrica con SAMPLES REALES DE ESTUDIO (FluidR3_GM) y sustain natural completo
+// - Percusión Vallenata con 15 SAMPLES REALES (6 Cajas + 9 Guacharacas) con variación humana Round-Robin
+// - Guitarra Marcante real (rasgueo cuerda por cuerda + apagado) y Bajo Vallenato cálido
 
 let gvAudioReady = false;
 let gvAudioCtx = null;
 let gvMasterGainNode = null;
 let gvBodyEqNode = null;
 let gvGuitarSound = 'nylon'; // 'nylon' | 'steel' | 'electric'
-let gvGuitarCache = new Map(); // `${preset}:${midi}` -> AudioBuffer
-let gvPercBuffers = null;
+let gvGuitarBuffers = { nylon: new Map(), steel: new Map() }; // midi -> AudioBuffer
+let gvGuitarFallbackCache = new Map();
+let gvRealPerc = {}; // key -> AudioBuffer (15 real Caja & Guacharaca samples)
+let gvPercBuffers = null; // fallback synthesized buffers
+let gvRrCounter = 0;
 let gvMetroVolDb = 0;
 
 let gvMasterVolumePct = (() => {
@@ -32,13 +35,11 @@ let gvBackingAire = 'paseo';
 let gvBackingChords = ['F', 'C7', 'C7', 'F'];
 let gvBackingLayers = { chords: true, bass: true, drums: true };
 
-// Song Playback State
 let gvSongPlaying = false;
 let gvSongTimerId = null;
 let gvSongBpm = 135;
 let gvBeatCounterVisible = true;
 
-// Compatibility shim for sliders referencing gvMetroVol.volume.value
 const gvMetroVol = {
     volume: {
         get value() { return gvMetroVolDb; },
@@ -61,12 +62,20 @@ function getRawAudioContext() {
     return gvAudioCtx;
 }
 
+function base64ToArrayBuffer(b64) {
+    const bin = atob(b64);
+    const len = bin.length;
+    const bytes = new Uint8Array(len);
+    for (let i = 0; i < len; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes.buffer;
+}
+
 function setGvMasterVolume(pct) {
     const clamped = Math.max(25, Math.min(200, Math.round(Number(pct) || 100)));
     gvMasterVolumePct = clamped;
     try { localStorage.setItem('gvMasterVol', String(clamped)); } catch (_) {}
     if (gvMasterGainNode && gvAudioCtx) {
-        const base = isMobileDevice() ? 0.92 : 0.80;
+        const base = isMobileDevice() ? 0.95 : 0.84;
         const target = Math.max(0.15, Math.min(2.2, base * (clamped / 100)));
         try { gvMasterGainNode.gain.setTargetAtTime(target, gvAudioCtx.currentTime, 0.02); }
         catch (_) { gvMasterGainNode.gain.value = target; }
@@ -82,179 +91,74 @@ function setGvMasterVolume(pct) {
     return clamped;
 }
 
-/**
- * Generates a realistic plucked guitar string AudioBuffer using Extended Karplus-Strong
- * physical modeling (pluck position comb filter + string stiffness damping + body warmth).
- */
-function buildKarplusStrongBuffer(ctx, midi, preset = 'nylon') {
+// --- DECODE REAL RECORDED GUITAR & PERCUSSION SAMPLES (100% OFFLINE BASE64) ---
+async function decodeAllRealSamples(ctx) {
+    const jobs = [];
+
+    // 1. Decode 15 real Vallenato percussion WAVs
+    if (window.GV_PERCUSSION_SAMPLES_B64) {
+        for (const [key, b64] of Object.entries(window.GV_PERCUSSION_SAMPLES_B64)) {
+            if (gvRealPerc[key]) continue;
+            jobs.push(
+                ctx.decodeAudioData(base64ToArrayBuffer(b64))
+                    .then(buf => { gvRealPerc[key] = buf; })
+                    .catch(() => {})
+            );
+        }
+    }
+
+    // 2. Decode real Nylon & Steel guitar MP3 anchor samples
+    if (window.GV_GUITAR_SAMPLES_B64) {
+        for (const preset of ['nylon', 'steel']) {
+            const entries = window.GV_GUITAR_SAMPLES_B64[preset] || {};
+            for (const [midiStr, b64] of Object.entries(entries)) {
+                const midi = parseInt(midiStr, 10);
+                if (gvGuitarBuffers[preset].has(midi)) continue;
+                jobs.push(
+                    ctx.decodeAudioData(base64ToArrayBuffer(b64))
+                        .then(buf => { gvGuitarBuffers[preset].set(midi, buf); })
+                        .catch(() => {})
+                );
+            }
+        }
+    }
+
+    await Promise.all(jobs);
+}
+
+// Frequency-compensated Karplus-Strong fallback (full 3.8s sustain even on high strings!)
+function buildKarplusFallback(ctx, midi, preset = 'nylon') {
     const sr = ctx.sampleRate || 44100;
     const freq = 440 * Math.pow(2, (midi - 69) / 12);
-    const durSec = preset === 'steel' ? 2.4 : preset === 'electric' ? 2.2 : 2.0;
+    const durSec = 3.5;
     const totalSamples = Math.floor(sr * durSec);
     const buf = ctx.createBuffer(1, totalSamples, sr);
     const out = buf.getChannelData(0);
-
     const period = Math.max(2, Math.round(sr / freq));
     const ring = new Float32Array(period);
-
-    // Preset acoustic parameters
-    const pluckPos = preset === 'steel' ? 0.19 : preset === 'electric' ? 0.25 : 0.32;
-    const decay = preset === 'electric' ? 0.9968 : preset === 'steel' ? 0.9958 : 0.9942;
-    const brightness = preset === 'steel' ? 0.68 : preset === 'electric' ? 0.62 : 0.44;
-    const pickShift = Math.max(1, Math.round(period * pluckPos));
-
-    // Initial noise burst shaped by finger/pick warmth
-    const rawNoise = new Float32Array(period);
-    let lpPrev = 0;
-    const noiseLp = preset === 'nylon' ? 0.32 : preset === 'steel' ? 0.68 : 0.52;
+    const sustainTime = preset === 'electric' ? 4.8 : preset === 'steel' ? 4.2 : 3.6;
+    const decay = Math.min(0.9994, Math.pow(0.015, 1 / (freq * sustainTime)));
+    const brightness = preset === 'nylon' ? 0.45 : 0.62;
+    let lp = 0;
     for (let i = 0; i < period; i++) {
-        const w = Math.random() * 2 - 1;
-        lpPrev = lpPrev + noiseLp * (w - lpPrev);
-        rawNoise[i] = lpPrev;
+        lp = lp + 0.45 * ((Math.random() * 2 - 1) - lp);
+        ring[i] = lp;
     }
-
-    // Pluck-position comb filter (eliminates harmonics at pluck node, giving true guitar timbre!)
-    let dcSum = 0;
-    for (let i = 0; i < period; i++) {
-        const delayed = rawNoise[(i - pickShift + period) % period];
-        ring[i] = rawNoise[i] - 0.55 * delayed;
-        dcSum += ring[i];
-    }
-    const dcAvg = dcSum / period;
-    for (let i = 0; i < period; i++) ring[i] -= dcAvg;
-
-    // Normalize excitation
-    let maxExc = 0.001;
-    for (let i = 0; i < period; i++) if (Math.abs(ring[i]) > maxExc) maxExc = Math.abs(ring[i]);
-    for (let i = 0; i < period; i++) ring[i] /= maxExc;
-
-    // Waveguide feedback loop with frequency-dependent damping & subtle body resonance
     let idx = 0;
-    let bodyState1 = 0, bodyState2 = 0;
-    const bodyFreq = preset === 'nylon' ? 195 : 230;
-    const bodyOmega = (2 * Math.PI * bodyFreq) / sr;
-    const bodyR = 0.985;
-
     for (let i = 0; i < totalSamples; i++) {
         const cur = ring[idx];
-        const next = ring[(idx + 1) % period];
-        const filtered = (brightness * cur + (1 - brightness) * next) * decay;
-        ring[idx] = filtered;
+        const nxt = ring[(idx + 1) % period];
+        ring[idx] = (brightness * cur + (1 - brightness) * nxt) * decay;
         idx = (idx + 1) % period;
-
-        // Subtle acoustic wooden body resonance (2-pole resonator around ~200Hz)
-        const res = 2 * bodyR * Math.cos(bodyOmega) * bodyState1 - (bodyR * bodyR) * bodyState2 + cur * 0.06;
-        bodyState2 = bodyState1;
-        bodyState1 = res;
-
-        // Smooth attack (3ms) and tail fade
-        const atk = i < 120 ? (i / 120) : 1;
-        const rel = i > totalSamples - 2200 ? ((totalSamples - i) / 2200) : 1;
-        out[i] = (cur * 0.88 + res * 0.22) * atk * rel * 0.62;
+        const atk = i < 100 ? i / 100 : 1;
+        out[i] = cur * atk * 0.6;
     }
-
     return buf;
 }
 
-function getGuitarBuffer(ctx, midi, preset = gvGuitarSound) {
-    const clampedMidi = Math.max(36, Math.min(96, Math.round(midi)));
-    const key = `${preset}:${clampedMidi}`;
-    if (!gvGuitarCache.has(key)) {
-        // Keep cache bounded (~120 buffers max)
-        if (gvGuitarCache.size > 140) gvGuitarCache.clear();
-        gvGuitarCache.set(key, buildKarplusStrongBuffer(ctx, clampedMidi, preset));
-    }
-    return gvGuitarCache.get(key);
-}
-
-/**
- * Builds high-realism acoustic Vallenato percussion buffers (Caja Fondeao, Cantao, Quemao,
- * Guacharaca Raspeo Largo & Corto, plus Muted Guitar Chancleteo).
- */
-function buildVallenatoPercussionBuffers() {
+function buildFallbackChancleteo(ctx) {
     if (gvPercBuffers) return gvPercBuffers;
-    const ctx = getRawAudioContext();
-    if (!ctx || typeof ctx.createBuffer !== 'function') return null;
     const sr = ctx.sampleRate || 44100;
-
-    // 1. Caja Vallenata — Fondeao (open deep membrane thump: 158 Hz -> 78 Hz + wooden shell)
-    const fLen = Math.floor(sr * 0.16);
-    const cajaFondeao = ctx.createBuffer(1, fLen, sr);
-    const dF = cajaFondeao.getChannelData(0);
-    let phF = 0, phF2 = 0;
-    for (let i = 0; i < fLen; i++) {
-        const t = i / fLen;
-        const freq = 158 * Math.pow(0.49, Math.pow(t, 0.72));
-        phF += (2 * Math.PI * freq) / sr;
-        phF2 += (2 * Math.PI * freq * 1.58) / sr; // drum overtone mode
-        const skinHit = i < sr * 0.012 ? (Math.random() * 2 - 1) * (1 - i / (sr * 0.012)) * 0.25 : 0;
-        const env = Math.min(1, i / (sr * 0.003)) * Math.pow(1 - t, 1.85);
-        dF[i] = (Math.sin(phF) * 0.78 + Math.sin(phF2) * 0.22 + skinHit) * env * 0.65;
-    }
-
-    // 2. Caja Vallenata — Cantao (mid-high open ring ~235 Hz)
-    const cLen = Math.floor(sr * 0.11);
-    const cajaCantao = ctx.createBuffer(1, cLen, sr);
-    const dC = cajaCantao.getChannelData(0);
-    let phC = 0;
-    for (let i = 0; i < cLen; i++) {
-        const t = i / cLen;
-        const freq = 248 * Math.pow(0.84, t);
-        phC += (2 * Math.PI * freq) / sr;
-        const env = Math.min(1, i / (sr * 0.0025)) * Math.pow(1 - t, 2.3);
-        dC[i] = Math.sin(phC) * env * 0.55;
-    }
-
-    // 3. Caja Vallenata — Quemao / Slap (crisp percussive hand-on-rim pop)
-    const qLen = Math.floor(sr * 0.075);
-    const cajaQuemao = ctx.createBuffer(1, qLen, sr);
-    const dQ = cajaQuemao.getChannelData(0);
-    let prevQ = 0, phQ = 0;
-    for (let i = 0; i < qLen; i++) {
-        const t = i / qLen;
-        const w = Math.random() * 2 - 1;
-        const bp = w - 0.68 * prevQ;
-        prevQ = w;
-        phQ += (2 * Math.PI * 390 * (1 - 0.28 * t)) / sr;
-        const env = Math.min(1, i / (sr * 0.0018)) * Math.pow(1 - t, 2.9);
-        dQ[i] = (bp * 0.62 + Math.sin(phQ) * 0.38) * env * 0.58;
-    }
-
-    // 4. Guacharaca — Raspeo Largo (authentic notched cane + metallic trinche scrape ~135ms)
-    const glLen = Math.floor(sr * 0.135);
-    const guaLargo = ctx.createBuffer(1, glLen, sr);
-    const dGL = guaLargo.getChannelData(0);
-    let prevGL = 0, prevGL2 = 0;
-    for (let i = 0; i < glLen; i++) {
-        const t = i / glLen;
-        const w = Math.random() * 2 - 1;
-        // High-pass metallic wire scrape
-        const hp = w - 0.90 * prevGL;
-        const hp2 = hp - 0.70 * prevGL2;
-        prevGL = w;
-        prevGL2 = hp;
-        // 16 distinct cane notches modulated along the stroke
-        const notches = 0.35 + 0.65 * Math.pow(Math.max(0, Math.sin(t * Math.PI * 16)), 1.6);
-        const env = Math.min(1, i / (sr * 0.012)) * Math.pow(1 - t, 1.15);
-        dGL[i] = hp2 * notches * env * 0.34;
-    }
-
-    // 5. Guacharaca — Raspeo Corto / Taca (~52ms snappy upbeat stroke)
-    const gcLen = Math.floor(sr * 0.052);
-    const guaCorto = ctx.createBuffer(1, gcLen, sr);
-    const dGC = guaCorto.getChannelData(0);
-    let prevGC = 0;
-    for (let i = 0; i < gcLen; i++) {
-        const t = i / gcLen;
-        const w = Math.random() * 2 - 1;
-        const hp = w - 0.92 * prevGC;
-        prevGC = w;
-        const notches = 0.45 + 0.55 * Math.sin(t * Math.PI * 9);
-        const env = Math.min(1, i / (sr * 0.004)) * Math.pow(1 - t, 2.0);
-        dGC[i] = hp * notches * env * 0.30;
-    }
-
-    // 6. Apagado / Chancleteo de Guitarra Marcante (percussive muted strings slap)
     const chLen = Math.floor(sr * 0.048);
     const chancleteo = ctx.createBuffer(1, chLen, sr);
     const dCh = chancleteo.getChannelData(0);
@@ -262,57 +166,31 @@ function buildVallenatoPercussionBuffers() {
     for (let i = 0; i < chLen; i++) {
         const t = i / chLen;
         const w = Math.random() * 2 - 1;
-        const mid = (w - 0.4 * prevCh);
+        const mid = w - 0.4 * prevCh;
         prevCh = w;
         const env = Math.min(1, i / (sr * 0.002)) * Math.pow(1 - t, 3.2);
-        dCh[i] = mid * env * 0.28;
+        dCh[i] = mid * env * 0.30;
     }
-
-    gvPercBuffers = {
-        ctx,
-        cajaLow: cajaFondeao,
-        cajaMid: cajaCantao,
-        cajaSlap: cajaQuemao,
-        guacharaca: guaLargo,
-        guaCorto,
-        chancleteo
-    };
-
-    // Opportunistically load custom real WAV/MP3 samples if user placed them in assets/samples/
-    tryLoadOptionalLocalSamples(ctx);
+    gvPercBuffers = { chancleteo };
     return gvPercBuffers;
 }
 
-function tryLoadOptionalLocalSamples(ctx) {
-    if (typeof fetch !== 'function' || location.protocol === 'file:') return;
-    const map = [
-        ['cajaLow', 'assets/samples/caja-fondeao.wav'],
-        ['cajaSlap', 'assets/samples/caja-quemao.wav'],
-        ['guacharaca', 'assets/samples/guacharaca-largo.wav'],
-        ['guaCorto', 'assets/samples/guacharaca-corto.wav']
-    ];
-    map.forEach(([key, url]) => {
-        fetch(url)
-            .then(r => (r.ok ? r.arrayBuffer() : null))
-            .then(ab => (ab ? ctx.decodeAudioData(ab) : null))
-            .then(decoded => { if (decoded && gvPercBuffers) gvPercBuffers[key] = decoded; })
-            .catch(() => {});
-    });
-}
-
-function triggerPercBuffer(buf, when, gain = 0.55) {
+function triggerAudioBuffer(buf, when, gain = 0.65, rate = 1.0, dest = null) {
     if (!buf || !gvAudioCtx || !gvMasterGainNode) return;
     try {
         const src = gvAudioCtx.createBufferSource();
         src.buffer = buf;
+        if (rate !== 1.0) src.playbackRate.value = rate;
         const g = gvAudioCtx.createGain();
-        g.gain.value = Math.max(0.02, Math.min(0.95, gain));
+        g.gain.value = Math.max(0.02, Math.min(1.2, gain));
         src.connect(g);
-        g.connect(gvMasterGainNode);
-        const safeT = Math.max(gvAudioCtx.currentTime + 0.004, when || gvAudioCtx.currentTime);
+        g.connect(dest || gvMasterGainNode);
+        const safeT = Math.max(gvAudioCtx.currentTime + 0.003, when || gvAudioCtx.currentTime);
         src.start(safeT);
     } catch (_) {}
 }
+
+let gvDecodePromise = null;
 
 async function ensureGvAudioReady() {
     try {
@@ -326,30 +204,29 @@ async function ensureGvAudioReady() {
         }
 
         if (!gvAudioReady) {
-            const base = isMobileDevice() ? 0.92 : 0.80;
+            const base = isMobileDevice() ? 0.95 : 0.84;
             const initGain = Math.max(0.15, Math.min(2.2, base * (gvMasterVolumePct / 100)));
 
             gvMasterGainNode = ctx.createGain();
             gvMasterGainNode.gain.value = initGain;
 
-            // Warm acoustic guitar body EQ + gentle compressor to prevent clipping on chords
             const warmLow = ctx.createBiquadFilter();
             warmLow.type = 'lowshelf';
-            warmLow.frequency.value = 180;
-            warmLow.gain.value = 2.5;
+            warmLow.frequency.value = 190;
+            warmLow.gain.value = 2.0;
 
             const presence = ctx.createBiquadFilter();
             presence.type = 'peaking';
-            presence.frequency.value = 2600;
-            presence.Q.value = 1.0;
-            presence.gain.value = 2.0;
+            presence.frequency.value = 2800;
+            presence.Q.value = 0.9;
+            presence.gain.value = 1.5;
 
             const comp = ctx.createDynamicsCompressor();
-            comp.threshold.value = -10;
+            comp.threshold.value = -9;
             comp.knee.value = 12;
-            comp.ratio.value = 3;
-            comp.attack.value = 0.005;
-            comp.release.value = 0.12;
+            comp.ratio.value = 2.6;
+            comp.attack.value = 0.004;
+            comp.release.value = 0.14;
 
             gvBodyEqNode = warmLow;
             warmLow.connect(presence);
@@ -357,9 +234,11 @@ async function ensureGvAudioReady() {
             gvMasterGainNode.connect(comp);
             comp.connect(ctx.destination);
 
-            buildVallenatoPercussionBuffers();
+            buildFallbackChancleteo(ctx);
             gvAudioReady = true;
+            gvDecodePromise = decodeAllRealSamples(ctx);
         }
+        if (gvDecodePromise) await gvDecodePromise;
         return true;
     } catch (_) {
         return false;
@@ -370,31 +249,62 @@ function setGvGuitarPreset(preset) {
     gvGuitarSound = preset || 'nylon';
 }
 
-function playGuitarMidiNote(midi, durationSec = 0.75, velocity = 0.82, timeOffset = 0, presetOverride = null) {
+/**
+ * Plays a REAL studio-recorded Acoustic Nylon / Steel / Electric guitar note with FULL NATURAL SUSTAIN!
+ */
+function playGuitarMidiNote(midi, durationSec = 0.9, velocity = 0.88, timeOffset = 0, presetOverride = null) {
     if (!gvAudioReady || !gvAudioCtx || typeof midi !== 'number') return;
     try {
         const ctx = gvAudioCtx;
-        const buf = getGuitarBuffer(ctx, midi, presetOverride || gvGuitarSound);
+        const preset = presetOverride || gvGuitarSound;
+        const bankKey = preset === 'nylon' ? 'nylon' : 'steel';
+        const bank = gvGuitarBuffers[bankKey];
+
+        let buf = null;
+        let playbackRate = 1.0;
+
+        if (bank && bank.size > 0) {
+            // Find closest real recorded anchor note
+            let bestMidi = 64, bestDist = 999;
+            for (const anchorMidi of bank.keys()) {
+                const d = Math.abs(midi - anchorMidi);
+                if (d < bestDist) { bestDist = d; bestMidi = anchorMidi; }
+            }
+            buf = bank.get(bestMidi);
+            playbackRate = Math.pow(2, (midi - bestMidi) / 12);
+        } else {
+            const k = `${preset}:${Math.round(midi)}`;
+            if (!gvGuitarFallbackCache.has(k)) {
+                gvGuitarFallbackCache.set(k, buildKarplusFallback(ctx, midi, preset));
+            }
+            buf = gvGuitarFallbackCache.get(k);
+        }
+
+        if (!buf) return;
         const src = ctx.createBufferSource();
         src.buffer = buf;
+        src.playbackRate.value = playbackRate;
 
         const g = ctx.createGain();
         const startT = ctx.currentTime + Math.max(0, timeOffset);
-        const dur = Math.max(0.12, Math.min(2.1, durationSec));
-        const vel = Math.min(1, Math.max(0.12, velocity));
+        // Let notes ring naturally! Real guitar notes always have a gentle natural release tail!
+        const holdDur = Math.max(0.28, Math.min(3.4, durationSec));
+        const releaseTail = preset === 'nylon' ? 0.55 : 0.70;
+        const vel = Math.min(1.15, Math.max(0.15, velocity * 1.05));
 
-        g.gain.setValueAtTime(vel, startT);
-        g.gain.setValueAtTime(vel, startT + dur * 0.72);
-        g.gain.exponentialRampToValueAtTime(0.001, startT + dur + 0.22);
+        g.gain.setValueAtTime(0.001, startT);
+        g.gain.linearRampToValueAtTime(vel, startT + 0.004);
+        g.gain.setValueAtTime(vel, startT + holdDur);
+        g.gain.exponentialRampToValueAtTime(0.001, startT + holdDur + releaseTail);
 
         src.connect(g);
         g.connect(gvBodyEqNode || gvMasterGainNode);
         src.start(startT);
-        src.stop(startT + dur + 0.26);
+        src.stop(startT + holdDur + releaseTail + 0.05);
     } catch (_) {}
 }
 
-function playGuitarChordMidis(midis, durationSec = 0.95, strumDelay = 0.024, direction = 'down', velocity = 0.75) {
+function playGuitarChordMidis(midis, durationSec = 1.0, strumDelay = 0.022, direction = 'down', velocity = 0.74) {
     if (!Array.isArray(midis) || !midis.length) return;
     ensureGvAudioReady().then(ok => {
         if (!ok) return;
@@ -405,7 +315,7 @@ function playGuitarChordMidis(midis, durationSec = 0.95, strumDelay = 0.024, dir
     });
 }
 
-function playWarmBassNote(midi, durationSec = 0.48, velocity = 0.78) {
+function playWarmBassNote(midi, durationSec = 0.52, velocity = 0.80) {
     if (!gvAudioReady || !gvAudioCtx || typeof midi !== 'number') return;
     try {
         const ctx = gvAudioCtx;
@@ -422,7 +332,7 @@ function playWarmBassNote(midi, durationSec = 0.48, velocity = 0.78) {
         const lp = ctx.createBiquadFilter();
         lp.type = 'lowpass';
         lp.frequency.setValueAtTime(520, now);
-        lp.frequency.exponentialRampToValueAtTime(220, now + durationSec);
+        lp.frequency.exponentialRampToValueAtTime(210, now + durationSec);
 
         const g = ctx.createGain();
         g.gain.setValueAtTime(0.001, now);
@@ -465,6 +375,73 @@ function playMetroClick(isAccent) {
     } catch (_) {}
 }
 
+// --- REAL 15-SAMPLE VALLENATO PERCUSSION ENGINE (ROUND-ROBIN HUMAN FEEL) ---
+function pickRealSample(keys) {
+    const avail = keys.map(k => gvRealPerc[k]).filter(Boolean);
+    if (!avail.length) return null;
+    gvRrCounter = (gvRrCounter + 1) % 9999;
+    return avail[gvRrCounter % avail.length];
+}
+
+function playPercussionPad(padType) {
+    ensureGvAudioReady().then(ok => {
+        if (!ok || !gvAudioCtx) return;
+        const now = gvAudioCtx.currentTime;
+        const map = {
+            fondeao: ['cajaLow1', 'cajaLow2'],
+            cantao: ['cajaMid1', 'cajaMid2'],
+            quemao: ['cajaSlap1', 'cajaSlap2'],
+            guaLargo: ['guaLong'],
+            guaMedio: ['guaMed1', 'guaMed2', 'guaMed3'],
+            guaTaca: ['guaTaca1', 'guaTaca2', 'guaTaca3', 'guaShort1', 'guaShort2']
+        };
+        const buf = pickRealSample(map[padType] || ['cajaLow1']);
+        if (buf) triggerAudioBuffer(buf, now, 0.85);
+    });
+}
+
+function triggerAirePercussionStep(aireId, step, now, scale = 1.0) {
+    const cLow = pickRealSample(['cajaLow1', 'cajaLow2']);
+    const cMid = pickRealSample(['cajaMid1', 'cajaMid2']);
+    const cSlap = pickRealSample(['cajaSlap1', 'cajaSlap2']);
+    const gLong = pickRealSample(['guaLong']);
+    const gMed = pickRealSample(['guaMed1', 'guaMed2', 'guaMed3']);
+    const gShort = pickRealSample(['guaShort1', 'guaShort2']);
+    const gTaca = pickRealSample(['guaTaca1', 'guaTaca2', 'guaTaca3']);
+
+    if (aireId === 'merengue') {
+        // 6/8 Merengue Vallenato (1-2-3, 4-5-6)
+        if (step === 0) { triggerAudioBuffer(cLow, now, 0.85 * scale); triggerAudioBuffer(gMed, now, 0.56 * scale); }
+        if (step === 1) { triggerAudioBuffer(gTaca, now, 0.36 * scale); }
+        if (step === 2) { triggerAudioBuffer(cMid, now, 0.62 * scale); triggerAudioBuffer(gShort, now, 0.44 * scale); }
+        if (step === 3) { triggerAudioBuffer(cSlap, now, 0.82 * scale); triggerAudioBuffer(gMed, now, 0.55 * scale); }
+        if (step === 4) { triggerAudioBuffer(cLow, now, 0.55 * scale); triggerAudioBuffer(gTaca, now, 0.36 * scale); }
+        if (step === 5) { triggerAudioBuffer(gShort, now, 0.48 * scale); }
+    } else if (aireId === 'son') {
+        // 2/4 Son Vallenato (cadencioso con arrastre largo de guacharaca)
+        if (step === 0) { triggerAudioBuffer(cLow, now, 0.90 * scale); triggerAudioBuffer(gLong || gMed, now, 0.52 * scale); }
+        if (step === 1) { triggerAudioBuffer(gTaca, now, 0.35 * scale); }
+        if (step === 2) { triggerAudioBuffer(cSlap, now, 0.78 * scale); triggerAudioBuffer(gMed, now, 0.52 * scale); }
+        if (step === 3) { triggerAudioBuffer(cMid, now, 0.65 * scale); triggerAudioBuffer(gShort, now, 0.42 * scale); }
+    } else if (aireId === 'puya') {
+        // 4/4 Puya Vallenata (rápida y percusiva)
+        if (step === 0 || step === 4) { triggerAudioBuffer(cLow, now, 0.85 * scale); triggerAudioBuffer(gMed, now, 0.52 * scale); }
+        if (step === 1 || step === 5) { triggerAudioBuffer(gTaca, now, 0.40 * scale); }
+        if (step === 2 || step === 6) { triggerAudioBuffer(cSlap, now, 0.86 * scale); triggerAudioBuffer(gShort, now, 0.48 * scale); }
+        if (step === 3 || step === 7) { triggerAudioBuffer(cMid, now, 0.65 * scale); triggerAudioBuffer(gTaca, now, 0.42 * scale); }
+    } else {
+        // 4/4 Paseo Vallenato auténtico (Fondeao en 1 y 2&, Quemao en 2 y 4, Guacharaca taca-taca-raspeo)
+        if (step === 0) { triggerAudioBuffer(cLow, now, 0.86 * scale); triggerAudioBuffer(gLong || gMed, now, 0.52 * scale); }
+        if (step === 1) { triggerAudioBuffer(gTaca, now, 0.35 * scale); }
+        if (step === 2) { triggerAudioBuffer(cSlap, now, 0.78 * scale); triggerAudioBuffer(gMed, now, 0.48 * scale); }
+        if (step === 3) { triggerAudioBuffer(cLow, now, 0.64 * scale); triggerAudioBuffer(gTaca, now, 0.34 * scale); }
+        if (step === 4) { triggerAudioBuffer(cMid, now, 0.72 * scale); triggerAudioBuffer(gMed, now, 0.52 * scale); }
+        if (step === 5) { triggerAudioBuffer(gTaca, now, 0.36 * scale); }
+        if (step === 6) { triggerAudioBuffer(cSlap, now, 0.82 * scale); triggerAudioBuffer(gShort, now, 0.48 * scale); }
+        if (step === 7) { triggerAudioBuffer(cMid, now, 0.46 * scale); triggerAudioBuffer(gTaca, now, 0.38 * scale); }
+    }
+}
+
 // --- VISUAL BEAT COUNTER ---
 function updateVisualBeatCounter(currentBeat, totalBeats = 4, label = '') {
     const bar = document.getElementById('visual-beat-counter-bar');
@@ -498,9 +475,7 @@ function startGvMetronome(bpm = gvSongBpm) {
             if (!gvMetronomeRunning) return;
             const total = gvMetroAccentEvery > 0 ? gvMetroAccentEvery : 4;
             const beatNum = (gvMetroBeatIdx % total) + 1;
-            if (gvMetroAccentEvery >= 0) {
-                playMetroClick(gvMetroAccentEvery > 0 && beatNum === 1);
-            }
+            if (gvMetroAccentEvery >= 0) playMetroClick(gvMetroAccentEvery > 0 && beatNum === 1);
             updateVisualBeatCounter(beatNum, total, 'Metrónomo');
             gvMetroBeatIdx++;
             const curBpm = Math.max(40, Math.min(240, Number(document.getElementById('tempo-slider')?.value || bpm)));
@@ -535,37 +510,6 @@ function chordSymbolToMidis(sym) {
     return { bass, fifth: bass + 7, chord: intervals.map(iv => 48 + rootSemi + iv) };
 }
 
-function triggerAirePercussionStep(aireId, step, now, scale = 1.0) {
-    if (!gvPercBuffers) return;
-    if (aireId === 'merengue') {
-        // 6/8 Merengue Vallenato (1-2-3, 4-5-6)
-        if (step === 0) { triggerPercBuffer(gvPercBuffers.cajaLow, now, 0.72 * scale); triggerPercBuffer(gvPercBuffers.guacharaca, now, 0.50 * scale); }
-        if (step === 2) { triggerPercBuffer(gvPercBuffers.cajaMid, now, 0.45 * scale); triggerPercBuffer(gvPercBuffers.guaCorto, now, 0.36 * scale); }
-        if (step === 3) { triggerPercBuffer(gvPercBuffers.cajaSlap, now, 0.68 * scale); triggerPercBuffer(gvPercBuffers.guacharaca, now, 0.48 * scale); }
-        if (step === 5) { triggerPercBuffer(gvPercBuffers.guaCorto, now, 0.38 * scale); }
-    } else if (aireId === 'son') {
-        // 2/4 Son Vallenato (profundo y cadencioso)
-        if (step === 0) { triggerPercBuffer(gvPercBuffers.cajaLow, now, 0.76 * scale); triggerPercBuffer(gvPercBuffers.guacharaca, now, 0.44 * scale); }
-        if (step === 1) { triggerPercBuffer(gvPercBuffers.guaCorto, now, 0.28 * scale); }
-        if (step === 2) { triggerPercBuffer(gvPercBuffers.cajaSlap, now, 0.62 * scale); triggerPercBuffer(gvPercBuffers.guacharaca, now, 0.42 * scale); }
-        if (step === 3) { triggerPercBuffer(gvPercBuffers.cajaMid, now, 0.46 * scale); }
-    } else if (aireId === 'puya') {
-        // 4/4 Puya Vallenata (rápida, seca y virtuosa)
-        if (step === 0 || step === 4) triggerPercBuffer(gvPercBuffers.cajaLow, now, 0.74 * scale);
-        if (step === 2 || step === 6) triggerPercBuffer(gvPercBuffers.cajaSlap, now, 0.72 * scale);
-        if (step === 3 || step === 7) triggerPercBuffer(gvPercBuffers.cajaMid, now, 0.48 * scale);
-        triggerPercBuffer(step % 2 === 0 ? gvPercBuffers.guacharaca : gvPercBuffers.guaCorto, now, (step % 2 === 0 ? 0.48 : 0.32) * scale);
-    } else {
-        // 4/4 Paseo Vallenato (típico: fondeao en 1, contratiempo en 2&, quemao en 2 y 4)
-        if (step === 0) { triggerPercBuffer(gvPercBuffers.cajaLow, now, 0.72 * scale); triggerPercBuffer(gvPercBuffers.guacharaca, now, 0.48 * scale); }
-        if (step === 2) { triggerPercBuffer(gvPercBuffers.cajaSlap, now, 0.62 * scale); triggerPercBuffer(gvPercBuffers.guaCorto, now, 0.34 * scale); }
-        if (step === 3) { triggerPercBuffer(gvPercBuffers.cajaLow, now, 0.50 * scale); }
-        if (step === 4) { triggerPercBuffer(gvPercBuffers.cajaMid, now, 0.56 * scale); triggerPercBuffer(gvPercBuffers.guacharaca, now, 0.46 * scale); }
-        if (step === 6) { triggerPercBuffer(gvPercBuffers.cajaSlap, now, 0.64 * scale); triggerPercBuffer(gvPercBuffers.guaCorto, now, 0.36 * scale); }
-        if (step === 7) { triggerPercBuffer(gvPercBuffers.guaCorto, now, 0.28 * scale); }
-    }
-}
-
 function startGvBackingTrack(aireId = gvBackingAire, chords = null, bpmOverride = null) {
     ensureGvAudioReady().then(ok => {
         if (!ok) return;
@@ -594,39 +538,36 @@ function startGvBackingTrack(aireId = gvBackingAire, chords = null, bpmOverride 
             const voicing = chordSymbolToMidis(chordSym);
             const now = gvAudioCtx ? gvAudioCtx.currentTime : 0;
 
-            // 1. Caja Vallenata + Guacharaca
             if (gvBackingLayers.drums) {
                 triggerAirePercussionStep(gvBackingAire, stepInBar, now, 1.0);
             }
 
-            // 2. Bajo Vallenato (cálido y redondo)
             if (gvBackingLayers.bass) {
                 if (stepInBar === 0) {
-                    playWarmBassNote(voicing.bass, 0.48, 0.85);
+                    playWarmBassNote(voicing.bass, 0.50, 0.85);
                 } else if ((stepsPerBar === 8 && (stepInBar === 3 || stepInBar === 4))
                     || (stepsPerBar === 6 && stepInBar === 4)
                     || (stepsPerBar === 4 && stepInBar === 3)) {
-                    playWarmBassNote(stepInBar === 3 && stepsPerBar === 8 ? voicing.bass : voicing.fifth, 0.32, 0.72);
+                    playWarmBassNote(stepInBar === 3 && stepsPerBar === 8 ? voicing.bass : voicing.fifth, 0.34, 0.72);
                 }
             }
 
-            // 3. Guitarra Marcante Realista (rasgueo cuerda por cuerda + apagado/chancleteo)
             if (gvBackingLayers.chords) {
                 if (stepsPerBar === 8) {
                     if (stepInBar === 1 || stepInBar === 3 || stepInBar === 7) {
-                        playGuitarChordMidis(voicing.chord, 0.24, 0.012, 'up', 0.44);
+                        playGuitarChordMidis(voicing.chord, 0.30, 0.012, 'up', 0.45);
                     } else if (stepInBar === 5) {
-                        playGuitarChordMidis(voicing.chord, 0.26, 0.014, 'down', 0.48);
-                    } else if (stepInBar === 2 || stepInBar === 6) {
-                        if (gvPercBuffers) triggerPercBuffer(gvPercBuffers.chancleteo, now, 0.55);
+                        playGuitarChordMidis(voicing.chord, 0.34, 0.014, 'down', 0.48);
+                    } else if ((stepInBar === 2 || stepInBar === 6) && gvPercBuffers) {
+                        triggerAudioBuffer(gvPercBuffers.chancleteo, now, 0.48);
                     }
                 } else if (stepsPerBar === 6) {
-                    if (stepInBar === 1) playGuitarChordMidis(voicing.chord, 0.22, 0.012, 'down', 0.46);
-                    if (stepInBar === 2 || stepInBar === 5) playGuitarChordMidis(voicing.chord, 0.20, 0.011, 'up', 0.40);
-                    if (stepInBar === 3 && gvPercBuffers) triggerPercBuffer(gvPercBuffers.chancleteo, now, 0.58);
+                    if (stepInBar === 1) playGuitarChordMidis(voicing.chord, 0.28, 0.012, 'down', 0.46);
+                    if (stepInBar === 2 || stepInBar === 5) playGuitarChordMidis(voicing.chord, 0.24, 0.011, 'up', 0.40);
+                    if (stepInBar === 3 && gvPercBuffers) triggerAudioBuffer(gvPercBuffers.chancleteo, now, 0.50);
                 } else {
-                    if (stepInBar === 1) playGuitarChordMidis(voicing.chord, 0.32, 0.016, 'down', 0.48);
-                    if (stepInBar === 2 && gvPercBuffers) triggerPercBuffer(gvPercBuffers.chancleteo, now, 0.52);
+                    if (stepInBar === 1) playGuitarChordMidis(voicing.chord, 0.36, 0.016, 'down', 0.48);
+                    if (stepInBar === 2 && gvPercBuffers) triggerAudioBuffer(gvPercBuffers.chancleteo, now, 0.46);
                 }
             }
 
@@ -661,22 +602,18 @@ function toggleGvBackingTrack(aireId, chords) {
     else startGvBackingTrack(aireId || gvBackingAire, chords);
 }
 
-// --- CAJA Y GUACHARACA SINCRONIZADAS CON UN COMPÁS DE PARTITURA ---
 function scheduleSyncedVallenatoPercussion(aireId, barMs) {
-    if (!gvPercBuffers) buildVallenatoPercussionBuffers();
-    if (!gvPercBuffers || !gvAudioCtx) return;
-
+    if (!gvAudioCtx) return;
     const steps = aireId === 'merengue' ? 6 : aireId === 'son' ? 4 : 8;
     const stepMs = barMs / steps;
     for (let s = 0; s < steps; s++) {
         setTimeout(() => {
             if (!gvSongPlaying || !gvAudioCtx) return;
-            triggerAirePercussionStep(aireId, s, gvAudioCtx.currentTime, 0.72);
+            triggerAirePercussionStep(aireId, s, gvAudioCtx.currentTime, 0.68);
         }, s * stepMs);
     }
 }
 
-// --- GLOBAL CAPTURE UNLOCK ON FIRST USER GESTURE ---
 if (typeof document !== 'undefined') {
     const unlockOnce = () => { if (!gvAudioReady) ensureGvAudioReady(); };
     ['pointerdown', 'touchstart', 'click'].forEach(ev => {

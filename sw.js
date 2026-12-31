@@ -1,4 +1,4 @@
-const CACHE_NAME = 'guitarra-vallenata-v6';
+const CACHE_NAME = 'guitarra-vallenata-v7';
 const LOCAL_ASSETS = [
     './',
     './index.html',
@@ -15,6 +15,8 @@ const LOCAL_ASSETS = [
     './js/songStorage.js',
     './js/xmlParser.js',
     './js/vallenatoData.js',
+    './js/guitarSamples.js',
+    './js/percussionSamples.js',
     './js/vallenatoAudio.js',
     './js/tuner.js',
     './js/guitarFretboard.js',

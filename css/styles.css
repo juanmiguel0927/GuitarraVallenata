@@ -2111,7 +2111,7 @@ body,
 
 .gv-fretboard-pinned {
     position: sticky;
-    top: 4.4rem;
+    top: calc(var(--gv-bar-h, 84px) + 4px);
     z-index: 44;
     background-color: var(--bg-panel) !important;
     box-shadow: 0 10px 24px -8px rgba(15, 23, 42, 0.32);
@@ -2122,11 +2122,11 @@ body,
     #free-playback-bar.sticky-playback-bar {
         top: 0;
         border-radius: 0.75rem;
-        padding: 0.5rem 0.6rem;
+        padding: 0.4rem 0.55rem;
     }
 
     .gv-fretboard-pinned {
-        top: 5.5rem;
+        top: calc(var(--gv-bar-h, 84px) + 2px);
     }
 }
 

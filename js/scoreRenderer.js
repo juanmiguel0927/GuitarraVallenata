@@ -414,7 +414,7 @@ function renderMeasureCard(measure, measureIdx, opts) {
             const zoomPct = Math.max(70, Math.min(160, opts.scoreZoom || 100));
             svgEl.setAttribute('viewBox', `0 0 ${width} ${height}`);
             svgEl.style.width = zoomPct > 100 ? `${zoomPct}%` : '100%';
-            svgEl.style.minWidth = `${Math.round(width * (zoomPct / 100) * 0.72)}px`;
+            svgEl.style.minWidth = zoomPct > 100 ? `${Math.round(width * (zoomPct / 100) * 0.78)}px` : '0';
             svgEl.style.height = 'auto';
             if (!svgEl.querySelector('.gv-note-col')) {
                 svgEl.querySelectorAll('.vf-stavenote').forEach((el, idx) => {
@@ -518,7 +518,7 @@ function renderSongScoreGrid(container, song, state = {}) {
     container.appendChild(grid);
 }
 
-function highlightActiveMeasureCard(measureIdx, colIdx = null) {
+function highlightActiveMeasureCard(measureIdx, colIdx = null, allowScroll = true) {
     document.querySelectorAll('.gv-measure-card.gv-measure-active').forEach(el => {
         el.classList.remove('gv-measure-active');
     });
@@ -530,7 +530,7 @@ function highlightActiveMeasureCard(measureIdx, colIdx = null) {
     const target = document.querySelector(`.gv-measure-card[data-measure-idx="${measureIdx}"]`);
     if (target) {
         target.classList.add('gv-measure-active');
-        if (window.gvAutoScrollScore !== false) {
+        if (allowScroll && window.gvAutoScrollScore !== false) {
             target.scrollIntoView({ behavior: 'smooth', block: 'center' });
         }
         if (colIdx !== null && colIdx >= 0) {
