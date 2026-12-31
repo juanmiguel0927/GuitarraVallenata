@@ -302,6 +302,8 @@
                     if (child.querySelector('slide[type="start"]')) tech.push('/');
                     if (child.querySelector('bend')) tech.push('b');
                     if (tech.length) noteObj.tx = tech.join('');
+                    const lyrTxt = textOf(child, 'lyric > text');
+                    if (lyrTxt) noteObj.ly = lyrTxt;
 
                     if (!isRest && writtenMidi !== null) {
                         const acc = alter === 1 ? '#' : alter === -1 ? 'b' : '';

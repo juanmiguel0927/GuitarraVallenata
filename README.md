@@ -14,7 +14,7 @@ Aplicación web progresiva (PWA) y lista para compilar como **APK 100% offline**
 - **Herramientas de Práctica:** Control de velocidad (BPM y porcentaje), Bucle A–B con **aceleración progresiva (+5% c/2 vueltas)**, salto por secciones (`INTRO`, `ESTROFA`, `INTERMEDIO`, etc.), transposición en semitonos, **selector de Capotraste (trastes 1–7)**, **Modo Atril (pantalla completa)**, **Caja y Guacharaca sincronizadas** con el tema, técnicas en tablatura (`H`, `P`, `/`, `b`), conteo visual, metrónomo y exportación a PDF.
 - **Afinador Cromático de Guitarra (100% Offline):** Detección en tiempo real por micrófono (aguja en cents) + 6 cuerdas de referencia de oído (E–A–D–G–B–E).
 - **Guardado Permanente de XML (IndexedDB):** Los temas `.xml` / `.musicxml` cargados desde el celular o PC quedan guardados localmente sin internet.
-- **Los 4 Aires del Vallenato:** *Paseo (4/4), Merengue (6/8), Son (2/4) y Puya (4/4)* con patrones de mano derecha, progresiones típicas, diccionario de acordes y **Base Vallenata 100% offline** (Guitarra Marcante, Bajo, Caja y Guacharaca).
+- **Los 4 Aires del Vallenato:** *Paseo (4/4), Merengue (6/8), Son (2/4) y Puya (4/4)* con patrones de mano derecha, progresiones típicas, diccionario de acordes y **Base Vallenata realista 100% offline** (Guitarra Karplus-Strong, Marcante con rasgueo y apagado, Bajo, Caja con fondeao/cantao/quemao y Guacharaca con raspeo largo/corto; además admite samples `.wav` opcionales en `assets/samples/`).
 - **Escalas y Punteos:** Escala Mayor, Terceras y Sextas paralelas, Menor Armónica, Menor Natural, Pentatónica y arpegios por zonas del diapasón.
 - **Práctica Guiada, Entrenamiento Auditivo y Progreso (Matriz DOFA).**
 

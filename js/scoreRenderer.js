@@ -120,7 +120,8 @@ function renderMeasureCard(measure, measureIdx, opts) {
         loopA = null,
         loopB = null,
         activeMeasureIdx = -1,
-        onMeasureClick = null
+        onMeasureClick = null,
+        onNoteClick = null
     } = opts;
 
     const colors = getScoreThemeColors();
@@ -128,7 +129,7 @@ function renderMeasureCard(measure, measureIdx, opts) {
     const isActive = measureIdx === activeMeasureIdx;
 
     const card = document.createElement('div');
-    card.className = `gv-measure-card rounded-lg border transition-all cursor-pointer relative ${isActive ? 'gv-measure-active' : 'theme-border'} ${isInLoop ? 'gv-measure-loop' : ''}`;
+    card.className = `gv-measure-card transition-all cursor-pointer relative ${isFirstInRow ? 'gv-sys-first' : 'gv-sys-cont'} ${isActive ? 'gv-measure-active' : ''} ${isInLoop ? 'gv-measure-loop' : ''}`;
     card.dataset.measureIdx = String(measureIdx);
 
     // Top metadata strip (measure number, section badge, chords, loop marker)
@@ -146,12 +147,13 @@ function renderMeasureCard(measure, measureIdx, opts) {
     if (measure.ch && measure.ch.length) {
         const chHtml = measure.ch.map(c => {
             const tr = transposeChordSymbol(c.symbol, transpose, preferFlat);
-            return `<span class="font-extrabold text-cyan-700 dark:text-cyan-300">${formatChordDisplay(tr, namingMode)}</span>`;
-        }).join(' · ');
-        leftMeta.innerHTML += `<span class="ml-1">${chHtml}</span>`;
+            return `<button type="button" data-strum-chord="${tr}" class="px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/35 font-extrabold text-cyan-700 dark:text-cyan-300 hover:bg-cyan-500/25" title="Tocar acorde ${formatChordDisplay(tr, namingMode)}">${formatChordDisplay(tr, namingMode)}</button>`;
+        }).join(' ');
+        leftMeta.innerHTML += `<span class="ml-1 inline-flex gap-1">${chHtml}</span>`;
     }
     const rightMeta = document.createElement('div');
     rightMeta.className = 'flex items-center gap-1';
+    if (measure.end) rightMeta.innerHTML += `<span class="px-1 rounded text-[10px] font-bold border theme-border theme-heading">${measure.end}.</span>`;
     if (loopA === measureIdx) rightMeta.innerHTML += `<span class="px-1 rounded text-[10px] font-bold bg-amber-500 text-white">A</span>`;
     if (loopB === measureIdx) rightMeta.innerHTML += `<span class="px-1 rounded text-[10px] font-bold bg-cyan-600 text-white">B</span>`;
     if (measure.rs) rightMeta.innerHTML += `<span class="font-extrabold theme-heading" title="Inicio repetición">||:</span>`;
@@ -159,6 +161,16 @@ function renderMeasureCard(measure, measureIdx, opts) {
     header.appendChild(leftMeta);
     header.appendChild(rightMeta);
     card.appendChild(header);
+
+    header.querySelectorAll('[data-strum-chord]').forEach(btn => {
+        btn.addEventListener('click', e => {
+            e.stopPropagation();
+            if (typeof chordSymbolToMidis === 'function' && typeof playGuitarChordMidis === 'function') {
+                const v = chordSymbolToMidis(btn.dataset.strumChord);
+                playGuitarChordMidis([v.bass, ...v.chord], 0.95, 0.024);
+            }
+        });
+    });
 
     const svgWrap = document.createElement('div');
     svgWrap.className = 'gv-measure-svg px-1 pb-1 overflow-x-auto';
@@ -285,6 +297,15 @@ function renderMeasureCard(measure, measureIdx, opts) {
                                 try { VF.Dot.buildAndAttach([sn]); } catch (_) {}
                             }
                         }
+                        const lyricTxt = col.notes.map(n => n.ly || '').find(Boolean);
+                        if (lyricTxt && VF.Annotation) {
+                            try {
+                                const lAnn = new VF.Annotation(lyricTxt)
+                                    .setFont('Inter', 10, 'normal')
+                                    .setVerticalJustification(VF.Annotation.VerticalJustify.BOTTOM);
+                                sn.addModifier(lAnn, 0);
+                            } catch (_) {}
+                        }
                         sn.setStyle({ fillStyle: colors.text, strokeStyle: colors.text });
                         vfStaveNotes.push(sn);
                         vfStaveColMap.push(cIdx);
@@ -405,6 +426,17 @@ function renderMeasureCard(measure, measureIdx, opts) {
                     el.dataset.colIdx = String(vfTabColMap[idx] ?? idx);
                 });
             }
+            // Direct click on any note or TAB column plays that note & moves cursor there!
+            if (typeof onNoteClick === 'function') {
+                svgEl.querySelectorAll('.gv-note-col').forEach(el => {
+                    el.style.cursor = 'pointer';
+                    el.addEventListener('click', e => {
+                        e.stopPropagation();
+                        const ci = parseInt(el.dataset.colIdx, 10);
+                        if (!isNaN(ci)) onNoteClick(measureIdx, ci);
+                    });
+                });
+            }
         }
     } catch (err) {
         svgWrap.innerHTML = renderFallbackMeasureText(cols, transpose, tuning, namingMode, preferFlat);
@@ -449,14 +481,14 @@ function renderSongScoreGrid(container, song, state = {}) {
     }
     const uniformWidth = Math.max(420, Math.min(540, 120 + maxCols * 26));
 
-    // Responsive column count guided by Zoom level
-    let gridClass = 'grid grid-cols-1 md:grid-cols-2 gap-3';
+    // Continuous Guitar Pro / MuseScore system rows (zero gap between measures in the same system!)
+    let gridClass = 'grid grid-cols-1 md:grid-cols-2 gap-x-0 gap-y-3 gv-score-systems';
     let colsPerRow = window.innerWidth >= 768 ? 2 : 1;
     if (zoomPct >= 120) {
-        gridClass = 'grid grid-cols-1 gap-3';
+        gridClass = 'grid grid-cols-1 gap-y-3 gv-score-systems';
         colsPerRow = 1;
     } else if (zoomPct <= 80) {
-        gridClass = 'grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2.5';
+        gridClass = 'grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-x-0 gap-y-3 gv-score-systems';
         colsPerRow = window.innerWidth >= 1280 ? 3 : window.innerWidth >= 640 ? 2 : 1;
     }
 
@@ -478,7 +510,8 @@ function renderSongScoreGrid(container, song, state = {}) {
             loopA: state.loopA,
             loopB: state.loopB,
             activeMeasureIdx: state.activeMeasureIdx,
-            onMeasureClick: state.onMeasureClick
+            onMeasureClick: state.onMeasureClick,
+            onNoteClick: state.onNoteClick
         });
         grid.appendChild(card);
     }
@@ -498,7 +531,7 @@ function highlightActiveMeasureCard(measureIdx, colIdx = null) {
     if (target) {
         target.classList.add('gv-measure-active');
         if (window.gvAutoScrollScore !== false) {
-            target.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            target.scrollIntoView({ behavior: 'smooth', block: 'center' });
         }
         if (colIdx !== null && colIdx >= 0) {
             highlightScoreNoteInCard(target, colIdx);

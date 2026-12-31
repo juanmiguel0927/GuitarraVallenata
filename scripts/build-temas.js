@@ -399,6 +399,11 @@ function parseMusicXml(xmlContent, filename, metaOverride = {}) {
                 if (tieStop) noteObj.te = 1;
                 if (tuplet) noteObj.tu = tuplet;
                 if (tech.length) noteObj.tx = tech.join('');
+                const lyricBlock = extractBlocks(body, 'lyric')[0];
+                if (lyricBlock) {
+                    const lText = getTagText(lyricBlock.inner, 'text');
+                    if (lText) noteObj.ly = lText;
+                }
 
                 if (!isRest && writtenMidi !== null) {
                     const accStr = alter === 1 ? '#' : alter === -1 ? 'b' : '';

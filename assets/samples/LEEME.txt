@@ -1,0 +1,10 @@
+SAMPLES LOCALES OPCIONALES — GUITARRA VALLENATA
+===============================================
+
+La app incluye un motor acústico 100% offline de Caja Vallenata, Guacharaca y Guitarra Karplus-Strong.
+Si deseas reemplazar la percusión con grabaciones reales en WAV (por ejemplo, samples gratuitos CC0 de Freesound.org), coloca tus archivos aquí con estos nombres exactos y la app los usará automáticamente:
+
+  - caja-fondeao.wav       (Golpe abierto / grave de caja vallenata)
+  - caja-quemao.wav        (Golpe seco / quemao / slap de caja vallenata)
+  - guacharaca-largo.wav   (Raspeo largo de guacharaca)
+  - guacharaca-corto.wav   (Raspeo corto / taca de guacharaca)

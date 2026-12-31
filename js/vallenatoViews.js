@@ -140,6 +140,36 @@ function updateFretboardForColumn(song, measureIdx, colIdx) {
     });
 }
 
+/**
+ * Expands measure playback sequence honoring Guitar Pro repeat barlines (||: ... :||) and 1st/2nd endings!
+ */
+function buildSongPlaybackSequence(measures, startIdx, endIdx) {
+    const seq = [];
+    let i = startIdx;
+    let repStart = startIdx;
+    const repeated = new Set();
+    let safety = 0;
+
+    while (i <= endIdx && safety < 1200) {
+        safety++;
+        const m = measures[i];
+        if (!m) break;
+        if (m.rs) repStart = i;
+        if (m.end === '1' && repeated.has(repStart)) {
+            while (i <= endIdx && measures[i] && measures[i].end === '1') i++;
+            continue;
+        }
+        seq.push(i);
+        if (m.re && !repeated.has(repStart)) {
+            repeated.add(repStart);
+            i = Math.max(startIdx, repStart);
+            continue;
+        }
+        i++;
+    }
+    return seq.length ? seq : [startIdx];
+}
+
 function playSongFromMeasure(startBarIdx = gvState.activeMeasureIdx) {
     const song = getActiveSong();
     if (!song || !song.tracks.length) return;
@@ -155,16 +185,22 @@ function playSongFromMeasure(startBarIdx = gvState.activeMeasureIdx) {
 
         const mainTrack = song.tracks[gvState.selectedTrackIdx] || song.tracks[0];
         const range = getVisibleBarRange(song);
-        const loopStart = (gvState.loopA !== null && gvState.loopB !== null) ? Math.min(gvState.loopA, gvState.loopB) : range.start;
-        const loopEnd = (gvState.loopA !== null && gvState.loopB !== null) ? Math.max(gvState.loopA, gvState.loopB) : range.end;
+        const isLoop = gvState.loopA !== null && gvState.loopB !== null;
+        const loopStart = isLoop ? Math.min(gvState.loopA, gvState.loopB) : range.start;
+        const loopEnd = isLoop ? Math.max(gvState.loopA, gvState.loopB) : range.end;
 
-        let curBar = Math.max(loopStart, Math.min(loopEnd, startBarIdx));
+        const playSeq = isLoop
+            ? Array.from({ length: loopEnd - loopStart + 1 }, (_, k) => loopStart + k)
+            : buildSongPlaybackSequence(mainTrack.measures, loopStart, loopEnd);
+
+        let seqPos = Math.max(0, playSeq.indexOf(Math.max(loopStart, Math.min(loopEnd, startBarIdx))));
         const bpm = getEffectiveSongBpm(song);
 
         const scheduleMeasure = () => {
             if (!gvSongPlaying) return;
             const liveBpm = getEffectiveSongBpm(song);
             const secPerBeat = 60 / liveBpm;
+            const curBar = playSeq[seqPos];
             const m = mainTrack.measures[curBar];
             if (!m) { stopSongPlayback(); return; }
 
@@ -177,10 +213,10 @@ function playSongFromMeasure(startBarIdx = gvState.activeMeasureIdx) {
 
             // Optional synced Vallenato Caja & Guacharaca percussion
             if (gvState.syncPercussion && typeof scheduleSyncedVallenatoPercussion === 'function') {
-                scheduleSyncedVallenatoPercussion(song.aire || 'paseo', barMs, m.b || 4);
+                scheduleSyncedVallenatoPercussion(song.aire || 'paseo', barMs);
             }
 
-            // Schedule visual beat counter & optional metronome click per beat
+            // Schedule visual beat counter
             const numBeats = m.b || 4;
             for (let b = 0; b < numBeats; b++) {
                 setTimeout(() => {
@@ -202,10 +238,10 @@ function playSongFromMeasure(startBarIdx = gvState.activeMeasureIdx) {
                     setTimeout(() => {
                         if (!gvSongPlaying) return;
                         col.notes.forEach(n => {
-                            if (n.r || n.te) return; // skip rest or tie continuation
+                            if (n.r || n.te) return;
                             if (typeof n.m === 'number') {
-                                const durSec = Math.max(0.12, (n.d || 0.5) * secPerBeat * 0.95);
-                                playGuitarMidiNote(n.m + gvState.transpose, durSec, isMain ? 0.85 : 0.55);
+                                const durSec = Math.max(0.14, (n.d || 0.5) * secPerBeat * 0.96);
+                                playGuitarMidiNote(n.m + gvState.transpose, durSec, isMain ? 0.86 : 0.54);
                             }
                         });
                         if (isMain) {
@@ -217,12 +253,12 @@ function playSongFromMeasure(startBarIdx = gvState.activeMeasureIdx) {
                 });
             });
 
-            // Advance to next bar
+            // Advance to next bar in playback sequence
             gvSongTimerId = setTimeout(() => {
                 if (!gvSongPlaying) return;
-                if (curBar >= loopEnd) {
-                    if (gvState.loopA !== null && gvState.loopB !== null) {
-                        curBar = loopStart;
+                if (seqPos >= playSeq.length - 1) {
+                    if (isLoop) {
+                        seqPos = 0;
                         gvState.loopPassCount++;
                         if (gvState.loopAutoRamp && gvState.loopPassCount % 2 === 0 && gvState.speedPct < 125) {
                             gvState.speedPct = Math.min(125, gvState.speedPct + 5);
@@ -234,24 +270,21 @@ function playSongFromMeasure(startBarIdx = gvState.activeMeasureIdx) {
                         return;
                     }
                 } else {
-                    curBar++;
+                    seqPos++;
                 }
                 scheduleMeasure();
             }, barMs);
         };
 
-        // Optional 4-beat count-in
+        // Optional count-in
         if (gvState.countIn) {
-            const m0 = mainTrack.measures[curBar] || { b: 4 };
+            const m0 = mainTrack.measures[playSeq[seqPos]] || { b: 4 };
             const countBeats = m0.b || 4;
             const beatMs = (60 / bpm) * 1000;
             for (let i = 0; i < countBeats; i++) {
                 setTimeout(() => {
                     if (!gvSongPlaying) return;
-                    try {
-                        if (i === 0 && gvMetroAccent) gvMetroAccent.triggerAttackRelease('C5', '32n');
-                        else if (gvMetroClick) gvMetroClick.triggerAttackRelease('G4', '32n');
-                    } catch (_) {}
+                    if (typeof playMetroClick === 'function') playMetroClick(i === 0);
                     updateVisualBeatCounter(i + 1, countBeats, 'Conteo');
                 }, i * beatMs);
             }
@@ -366,7 +399,21 @@ function updateStickyPlaybackBar() {
                 ${gvState.showFretboard ? `<button id="pin-fb-btn" type="button" class="pill-toggle-btn text-[11px] px-2 py-1 ${gvState.pinFretboard ? 'active' : ''}" title="Mantener diapasón siempre visible al bajar">📌 ${gvState.pinFretboard ? 'Fijo' : 'Fijar'}</button>` : ''}
             </div>
         </div>
+        <!-- Línea de tiempo / barra de progreso del tema -->
+        <div class="flex items-center gap-2 mt-1.5 pt-1 border-t theme-border">
+            <span class="font-mono text-[10px] font-bold theme-subtle">c.1</span>
+            <input id="song-timeline-slider" type="range" min="0" max="${Math.max(0, song.totalMeasures - 1)}" value="${gvState.activeMeasureIdx}" class="flex-1 h-1.5 accent-amber-500 cursor-pointer" aria-label="Progreso del tema por compás">
+            <span class="font-mono text-[10px] font-bold theme-subtle">c.${song.totalMeasures}</span>
+        </div>
     `;
+    bar.querySelector('#song-timeline-slider')?.addEventListener('input', e => {
+        const targetIdx = parseInt(e.target.value, 10) || 0;
+        gvState.activeMeasureIdx = targetIdx;
+        gvState.stepColIdx = 0;
+        highlightActiveMeasureCard(targetIdx, 0);
+        updateFretboardForColumn(song, targetIdx, 0);
+        if (gvSongPlaying) playSongFromMeasure(targetIdx);
+    });
     bar.querySelector('#free-bar-play-btn')?.addEventListener('click', () => {
         if (gvSongPlaying) stopSongPlayback();
         else playSongFromMeasure(gvState.activeMeasureIdx);
@@ -756,6 +803,20 @@ function renderRepertoireView() {
             highlightActiveMeasureCard(mIdx, 0);
             updateFretboardForColumn(song, mIdx, 0);
             updateStickyPlaybackBar();
+        },
+        onNoteClick: (mIdx, cIdx) => {
+            gvState.activeMeasureIdx = mIdx;
+            gvState.stepColIdx = cIdx;
+            highlightActiveMeasureCard(mIdx, cIdx);
+            updateFretboardForColumn(song, mIdx, cIdx);
+            updateStickyPlaybackBar();
+            const tr = song.tracks[gvState.selectedTrackIdx] || song.tracks[0];
+            const cols = tr && tr.measures[mIdx] ? groupMeasureColumns(tr.measures[mIdx]) : [];
+            const col = cols[cIdx];
+            if (col) {
+                const midis = col.notes.filter(n => !n.r && typeof n.m === 'number').map(n => n.m + gvState.transpose);
+                if (midis.length) playGuitarChordMidis(midis, 0.85, 0.014);
+            }
         }
     });
 

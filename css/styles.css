@@ -2129,3 +2129,27 @@ body,
         top: 5.5rem;
     }
 }
+
+
+/* Sistemas continuos tipo Guitar Pro / MuseScore (sin cortes bruscos entre compases de la misma fila) */
+.gv-score-systems .gv-measure-card {
+    border-top: 1px solid var(--border-steel);
+    border-bottom: 1px solid var(--border-steel);
+    border-right: 1px solid var(--border-steel);
+    border-left: 0;
+    border-radius: 0;
+    box-shadow: none;
+}
+
+.gv-score-systems .gv-measure-card.gv-sys-first {
+    border-left: 1px solid var(--border-steel);
+    border-top-left-radius: 0.5rem;
+    border-bottom-left-radius: 0.5rem;
+}
+
+@media (max-width: 767px) {
+    .gv-score-systems .gv-measure-card {
+        border-left: 1px solid var(--border-steel);
+        border-radius: 0.5rem;
+    }
+}
