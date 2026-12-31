@@ -2153,3 +2153,48 @@ body,
         border-radius: 0.5rem;
     }
 }
+
+
+/* Compatibilidad total Android + iPhone (iOS Safari -webkit-sticky, safe-area y touch-action) */
+button,
+select,
+input[type="range"] {
+    touch-action: manipulation;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+    display: none;
+}
+.no-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+}
+
+#free-playback-bar.sticky-playback-bar {
+    position: -webkit-sticky;
+    position: sticky;
+    top: env(safe-area-inset-top, 0px);
+    -webkit-backdrop-filter: blur(10px);
+    backdrop-filter: blur(10px);
+}
+
+.gv-fretboard-pinned {
+    position: -webkit-sticky;
+    position: sticky;
+}
+
+/* Asegurar que el compás activo nunca quede oculto debajo de la barra fija en Lista Completa */
+.gv-measure-card {
+    scroll-margin-top: calc(var(--gv-bar-h, 88px) + 12px);
+}
+
+@media (max-width: 639px) {
+    #song-live-fretboard svg {
+        max-height: 138px !important;
+    }
+
+    body.gv-atril-mode .app-shell {
+        padding-top: env(safe-area-inset-top, 4px);
+        padding-bottom: calc(68px + env(safe-area-inset-bottom, 0px));
+    }
+}

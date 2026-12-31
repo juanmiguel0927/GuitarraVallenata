@@ -728,9 +728,45 @@ function scheduleSyncedSongAccompaniment(aireId, barMs, chordSymbol, layers = {}
     }
 }
 
+// Bulletproof iPhone / iOS Safari + Android audio unlock (even with physical mute switch ON!)
+let gvIosSilentEl = null;
+function unlockIosAudioSync() {
+    try {
+        if (typeof navigator !== 'undefined' && navigator.audioSession && navigator.audioSession.type !== 'playback') {
+            navigator.audioSession.type = 'playback';
+        }
+    } catch (_) {}
+    try {
+        if (!gvIosSilentEl && typeof document !== 'undefined') {
+            const a = document.createElement('audio');
+            a.setAttribute('playsinline', '');
+            a.setAttribute('webkit-playsinline', '');
+            a.volume = 0.01;
+            a.src = 'data:audio/wav;base64,UklGRjIAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhDgAAAAAAAAAAAAAAAAAAAAAA';
+            gvIosSilentEl = a;
+        }
+        if (gvIosSilentEl && gvIosSilentEl.paused) {
+            const p = gvIosSilentEl.play();
+            if (p && typeof p.catch === 'function') p.catch(() => {});
+        }
+    } catch (_) {}
+    try {
+        const ctx = getRawAudioContext();
+        if (ctx && ctx.state !== 'running' && typeof ctx.resume === 'function') {
+            ctx.resume().catch(() => {});
+        }
+    } catch (_) {}
+}
+
 if (typeof document !== 'undefined') {
-    const unlockOnce = () => { if (!gvAudioReady) ensureGvAudioReady(); };
-    ['pointerdown', 'touchstart', 'click'].forEach(ev => {
-        document.addEventListener(ev, unlockOnce, { capture: true, passive: true, once: true });
+    const unlockOnce = () => {
+        unlockIosAudioSync();
+        if (!gvAudioReady) ensureGvAudioReady();
+    };
+    ['touchstart', 'touchend', 'pointerdown', 'click'].forEach(ev => {
+        document.addEventListener(ev, unlockOnce, { capture: true, passive: true });
+    });
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') unlockIosAudioSync();
     });
 }

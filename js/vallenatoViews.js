@@ -13,6 +13,7 @@ const gvState = {
     scoreLayout: (() => { try { return localStorage.getItem('gvScoreLayout') || 'page'; } catch (_) { return 'page'; } })(), // 'page' (sin scroll vertical) | 'list'
     showFretboard: (() => { try { const v = localStorage.getItem('gvShowFretboard'); return v === null ? true : v === 'true'; } catch (_) { return true; } })(),
     pinFretboard: (() => { try { return localStorage.getItem('gvPinFretboard') === 'true'; } catch (_) { return false; } })(),
+    songControlsOpen: false, // Collapsed by default on mobile so fretboard + score show immediately!
     syncBajo: true,          // Bajo adaptado a la armonía del tema/XML
     syncMarcante: false,     // Guitarra marcante adaptada a la armonía
     syncCaja: false,         // Caja vallenata sincronizada
@@ -182,7 +183,9 @@ function updateFretboardForColumn(song, measureIdx, colIdx) {
     const fbEl = document.getElementById('song-live-fretboard');
     if (!fbEl || !song) return;
     fbEl.classList.toggle('hidden', !gvState.showFretboard);
-    fbEl.classList.toggle('gv-fretboard-pinned', gvState.showFretboard && gvState.pinFretboard);
+    // Only pin sticky in 'list' mode; in 'page' (Sin Scroll) mode normal flow prevents ANY overlap over measure 1!
+    const shouldPin = gvState.showFretboard && gvState.pinFretboard && gvState.scoreLayout === 'list';
+    fbEl.classList.toggle('gv-fretboard-pinned', shouldPin);
     if (!gvState.showFretboard) return;
     const track = song.tracks[gvState.selectedTrackIdx] || song.tracks[0];
     const measure = track && track.measures[measureIdx];
@@ -469,30 +472,31 @@ function updateStickyPlaybackBar() {
         ? `Bucle c.${Math.min(gvState.loopA, gvState.loopB) + 1}–${Math.max(gvState.loopA, gvState.loopB) + 1}`
         : `c.${gvState.activeMeasureIdx + 1}/${song.totalMeasures}`;
 
+    const showPinBtn = gvState.showFretboard && gvState.scoreLayout === 'list';
     bar.innerHTML = `
-        <div class="flex items-center justify-between gap-1.5 flex-wrap">
-            <div class="flex items-center gap-1 min-w-0">
+        <div class="flex items-center justify-between gap-1 flex-nowrap overflow-x-auto no-scrollbar">
+            <div class="flex items-center gap-1 shrink-0">
                 <button id="free-bar-play-btn" type="button" class="btn btn-primary btn-compact px-2.5 py-1 text-xs">${gvSongPlaying ? '⏹️' : '▶️'}</button>
                 <button id="free-bar-prev-btn" type="button" class="btn btn-secondary btn-compact px-1.5 py-1 text-xs" title="Nota anterior (←)">←</button>
                 <button id="free-bar-next-btn" type="button" class="btn btn-secondary btn-compact px-1.5 py-1 text-xs" title="Nota siguiente (→)">→</button>
-                <span class="text-[11px] font-bold theme-heading whitespace-nowrap pl-0.5">${loopLabel} · ${effBpm}</span>
+                <span class="text-[11px] font-bold theme-heading whitespace-nowrap">${loopLabel}</span>
             </div>
 
-            <div class="flex items-center gap-1">
+            <div class="flex items-center gap-1 shrink-0">
                 <button id="score-zoom-out" type="button" class="btn btn-secondary btn-compact px-1.5 py-1 text-[11px]" title="Alejar partitura">🔍−</button>
-                <span class="font-mono text-[10px] font-bold theme-heading w-8 text-center">${gvState.scoreZoom}%</span>
+                <span class="font-mono text-[10px] font-bold theme-heading w-7 text-center">${gvState.scoreZoom}%</span>
                 <button id="score-zoom-in" type="button" class="btn btn-secondary btn-compact px-1.5 py-1 text-[11px]" title="Acercar partitura">🔍+</button>
                 <button id="toggle-fb-btn" type="button" class="pill-toggle-btn text-[11px] px-2 py-0.5 ${gvState.showFretboard ? 'active' : ''}" title="Mostrar u ocultar diapasón">🎸</button>
-                ${gvState.showFretboard ? `<button id="pin-fb-btn" type="button" class="pill-toggle-btn text-[11px] px-1.5 py-0.5 ${gvState.pinFretboard ? 'active' : ''}" title="Fijar diapasón siempre visible">📌</button>` : ''}
+                ${showPinBtn ? `<button id="pin-fb-btn" type="button" class="pill-toggle-btn text-[11px] px-1.5 py-0.5 ${gvState.pinFretboard ? 'active' : ''}" title="Fijar diapasón al bajar">📌</button>` : ''}
             </div>
         </div>
-        <!-- Fila 2 ultra-compacta: velocidad rápida + línea de tiempo -->
+        <!-- Fila 2 compacta: velocidad rápida + línea de tiempo -->
         <div class="flex items-center gap-1.5 mt-1 pt-1 border-t theme-border">
             <div class="flex items-center gap-1 shrink-0">
                 ${[65, 80, 100].map(sp => `<button type="button" data-speed="${sp}" class="pill-toggle-btn text-[10px] px-1.5 py-0.5 ${gvState.speedPct === sp ? 'active' : ''}">${sp}%</button>`).join('')}
             </div>
-            <input id="song-timeline-slider" type="range" min="0" max="${Math.max(0, song.totalMeasures - 1)}" value="${gvState.activeMeasureIdx}" class="flex-1 min-w-[60px] h-1.5 accent-amber-500 cursor-pointer" aria-label="Progreso del tema por compás">
-            <span class="font-mono text-[10px] font-bold theme-subtle shrink-0">c.${song.totalMeasures}</span>
+            <input id="song-timeline-slider" type="range" min="0" max="${Math.max(0, song.totalMeasures - 1)}" value="${gvState.activeMeasureIdx}" class="flex-1 min-w-[50px] h-1.5 accent-amber-500 cursor-pointer" aria-label="Progreso del tema por compás">
+            <span class="font-mono text-[10px] font-bold theme-subtle shrink-0">${effBpm}</span>
         </div>
     `;
     // Dynamically sync pinned fretboard top offset to EXACT bar height (zero overlap on any phone!)
@@ -616,25 +620,24 @@ function renderRepertoireView() {
 
         ${song ? `
         <!-- Estudio Interactivo del Tema Seleccionado -->
-        <section class="theme-panel rounded-xl p-3.5 sm:p-4 space-y-3.5 mt-4">
-            <div class="flex flex-wrap items-start justify-between gap-3 border-b theme-border pb-3">
-                <div>
-                    <div class="flex flex-wrap items-center gap-2">
-                        <h3 class="text-xl sm:text-2xl font-extrabold theme-heading">${song.title}</h3>
-                        <span class="px-2.5 py-0.5 rounded-full text-xs font-bold border ${aire.badgeClass}">${aire.icon} ${aire.name}</span>
+        <section id="song-studio-section" class="theme-panel rounded-xl p-2.5 sm:p-4 space-y-2.5 sm:space-y-3 mt-3">
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b theme-border pb-2">
+                <div class="min-w-0">
+                    <div class="flex flex-wrap items-center gap-1.5">
+                        <h3 class="text-base sm:text-2xl font-extrabold theme-heading truncate">${song.title}</h3>
+                        <span class="px-2 py-0.5 rounded-full text-[10px] sm:text-xs font-bold border ${aire.badgeClass}">${aire.icon} ${aire.short}</span>
                     </div>
-                    <p class="text-xs sm:text-sm theme-muted mt-0.5">${song.composer} · Tono: <strong>${dispKey}</strong> · Compás: <strong>${song.timeSignature}</strong> · <span id="song-speed-label">${gvState.speedPct}% (${effBpm} BPM)</span></p>
+                    <p class="text-[11px] sm:text-sm theme-muted truncate">${song.composer} · Tono: <strong>${dispKey}</strong> · <span id="song-speed-label">${gvState.speedPct}% (${effBpm} BPM)</span></p>
                 </div>
-                <div class="flex flex-wrap items-center gap-1.5">
-                    <button id="song-play-btn" type="button" class="btn btn-primary btn-compact">${gvSongPlaying ? '⏹️ Detener' : '▶️ Reproducir'}</button>
-                    <button id="song-step-prev" type="button" class="btn btn-secondary btn-compact" title="Nota anterior">←</button>
-                    <button id="song-step-next" type="button" class="btn btn-secondary btn-compact" title="Nota siguiente">→</button>
-                    <button id="song-atril-btn" type="button" class="btn btn-secondary btn-compact ${gvState.atrilMode ? 'active-toggle' : ''}" title="Modo Atril pantalla completa">${gvState.atrilMode ? '✕ Salir Atril' : '⛶ Modo Atril'}</button>
+                <div class="flex items-center gap-1.5 shrink-0">
+                    <button id="toggle-song-controls-btn" type="button" class="btn btn-secondary btn-compact text-xs ${gvState.songControlsOpen ? 'active-toggle' : ''}">⚙️ Opciones ${gvState.songControlsOpen ? '▲' : '▼'}</button>
+                    <button id="song-atril-btn" type="button" class="btn btn-secondary btn-compact text-xs ${gvState.atrilMode ? 'active-toggle' : ''}" title="Modo Atril pantalla completa">${gvState.atrilMode ? '✕ Atril' : '⛶ Atril'}</button>
                 </div>
             </div>
 
-            <!-- Controles de Vista, Acompañamiento Armónico (Bajo, Marcante, Caja, Guach.), Tonalidad y Bucle -->
-            <div class="flex flex-wrap items-center justify-between gap-2.5 text-xs">
+            <!-- Panel Plegable de Opciones del Tema (oculto por defecto en celular y Modo Atril para ver la partitura de inmediato!) -->
+            <div id="song-controls-drawer" class="space-y-2.5 text-xs ${gvState.songControlsOpen && !gvState.atrilMode ? '' : 'hidden'}">
+            <div class="flex flex-wrap items-center justify-between gap-2">
                 <div class="flex flex-wrap items-center gap-1.5">
                     ${[['both', '🎼 Partitura + TAB'], ['tab', '🎸 Solo TAB'], ['staff', '🎵 Solo Partitura']].map(([m, lbl]) => `
                         <button type="button" data-view-mode="${m}" class="pill-toggle-btn ${gvState.viewMode === m ? 'active' : ''}">${lbl}</button>
@@ -689,7 +692,7 @@ function renderRepertoireView() {
 
             <!-- Mezclador Multi-Pista (ideal para temas con 1 o varias guitarras) -->
             ${song.tracks.length > 1 ? `
-            <div class="p-2.5 rounded-lg bg-amber-500/5 border theme-border flex flex-wrap items-center gap-2 text-xs">
+            <div class="p-2 rounded-lg bg-amber-500/5 border theme-border flex flex-wrap items-center gap-2 text-xs">
                 <span class="font-bold theme-heading">🎚️ Pistas (${song.tracks.length}):</span>
                 ${song.tracks.map((tr, idx) => `
                     <div class="inline-flex items-center gap-1 px-2 py-1 rounded-lg border ${gvState.selectedTrackIdx === idx ? 'border-amber-500 bg-amber-500/15' : 'theme-border'}">
@@ -708,9 +711,10 @@ function renderRepertoireView() {
                     <button type="button" data-section-idx="${idx}" class="pill-toggle-btn ${String(gvState.sectionRange) === String(idx) ? 'active' : ''}">${sec.name} <span class="opacity-70">(c.${sec.measure})</span></button>
                 `).join('')}
             </div>` : ''}
+            </div>
 
-            <!-- Diapasón Interactivo Sincronizado (visible/oculto o fijo desde la barra de reproducción) -->
-            <div id="song-live-fretboard" class="p-2 rounded-xl border theme-border bg-slate-500/5 ${gvState.showFretboard ? '' : 'hidden'} ${gvState.showFretboard && gvState.pinFretboard ? 'gv-fretboard-pinned' : ''}"></div>
+            <!-- Diapasón Interactivo Sincronizado (sin solapar la partitura!) -->
+            <div id="song-live-fretboard" class="p-1.5 sm:p-2 rounded-xl border theme-border bg-slate-500/5 ${gvState.showFretboard ? '' : 'hidden'} ${gvState.showFretboard && gvState.pinFretboard && gvState.scoreLayout === 'list' ? 'gv-fretboard-pinned' : ''}"></div>
 
             <!-- Barra de Paginación Sin Scroll Vertical (Predeterminada) / Toggle Lista Completa -->
             <div class="flex flex-wrap items-center justify-between gap-2 text-xs pt-1">
@@ -804,14 +808,13 @@ function renderRepertoireView() {
 
     if (!song) return;
 
-    root.querySelector('#song-play-btn')?.addEventListener('click', () => {
-        if (gvSongPlaying) stopSongPlayback();
-        else playSongFromMeasure(gvState.activeMeasureIdx);
+    root.querySelector('#toggle-song-controls-btn')?.addEventListener('click', () => {
+        gvState.songControlsOpen = !gvState.songControlsOpen;
+        renderRepertoireView();
     });
-    root.querySelector('#song-step-prev')?.addEventListener('click', () => stepSongNote(-1));
-    root.querySelector('#song-step-next')?.addEventListener('click', () => stepSongNote(1));
     root.querySelector('#song-atril-btn')?.addEventListener('click', () => {
         gvState.atrilMode = !gvState.atrilMode;
+        if (gvState.atrilMode) gvState.songControlsOpen = false;
         document.body.classList.toggle('gv-atril-mode', gvState.atrilMode);
         renderRepertoireView();
     });
