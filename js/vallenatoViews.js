@@ -13,6 +13,7 @@ const gvState = {
     scoreLayout: (() => { try { return localStorage.getItem('gvScoreLayout') || 'page'; } catch (_) { return 'page'; } })(), // 'page' (sin scroll vertical) | 'list'
     showFretboard: (() => { try { const v = localStorage.getItem('gvShowFretboard'); return v === null ? true : v === 'true'; } catch (_) { return true; } })(),
     pinFretboard: (() => { try { return localStorage.getItem('gvPinFretboard') === 'true'; } catch (_) { return false; } })(),
+    catalogOpen: false,      // Collapsed by default so the score & fretboard are IMMEDIATELY visible!
     songControlsOpen: false, // Collapsed by default on mobile so fretboard + score show immediately!
     syncBajo: true,          // Bajo adaptado a la armonía del tema/XML
     syncMarcante: false,     // Guitarra marcante adaptada a la armonía
@@ -160,23 +161,44 @@ function renderScoreOnly(song) {
     highlightScoreNote(gvState.activeMeasureIdx, gvState.stepColIdx);
 }
 
-// --- SONG PLAYBACK ENGINE (MULTI-TRACK, A-B LOOP, SYNCED FRETBOARD & SCORE) ---
+// --- SONG PLAYBACK ENGINE (HARDWARE AUDIO CLOCK LOOKAHEAD — ZERO DRIFT, ZERO STUTTER) ---
+let gvSchedulerInterval = null;
+let gvVisualRafId = null;
+let gvVisualQueue = [];
+let gvBeatQueue = [];
+
 function stopSongPlayback() {
     gvSongPlaying = false;
     if (gvSongTimerId) { clearTimeout(gvSongTimerId); gvSongTimerId = null; }
+    if (gvSchedulerInterval) { clearInterval(gvSchedulerInterval); gvSchedulerInterval = null; }
+    if (gvVisualRafId) { cancelAnimationFrame(gvVisualRafId); gvVisualRafId = null; }
+    gvVisualQueue = [];
+    gvBeatQueue = [];
+    if (typeof stopAllScheduledAudioNodes === 'function') stopAllScheduledAudioNodes();
     updatePlaybackButtonsUI();
     updateVisualBeatCounter(0, 4);
 }
 
 function updatePlaybackButtonsUI() {
-    const label = gvSongPlaying ? '⏹️ Detener' : '▶️ Reproducir';
-    ['song-play-btn', 'free-bar-play-btn', 'mobile-dock-play'].forEach(id => {
-        const el = document.getElementById(id);
-        if (el) {
-            el.textContent = label;
-            el.classList.toggle('active-toggle', gvSongPlaying);
-        }
-    });
+    const icon = gvSongPlaying ? '⏹️' : '▶️';
+    const fbBtn = document.getElementById('free-bar-play-btn');
+    if (fbBtn) {
+        fbBtn.textContent = icon;
+        fbBtn.classList.toggle('active-toggle', gvSongPlaying);
+    }
+}
+
+function updatePlaybackBarPositionFast(song, measureIdx) {
+    if (!song) return;
+    const posEl = document.getElementById('fb-bar-pos');
+    const slider = document.getElementById('song-timeline-slider');
+    const isLoop = gvState.loopA !== null && gvState.loopB !== null;
+    if (posEl && !isLoop) {
+        posEl.textContent = `c.${measureIdx + 1}/${song.totalMeasures}`;
+    }
+    if (slider && String(slider.value) !== String(measureIdx)) {
+        slider.value = String(measureIdx);
+    }
 }
 
 function updateFretboardForColumn(song, measureIdx, colIdx) {
@@ -257,13 +279,20 @@ function playSongFromMeasure(startBarIdx = gvState.activeMeasureIdx) {
     if (!song || !song.tracks.length) return;
 
     ensureGvAudioReady().then(ok => {
-        if (!ok) return;
+        if (!ok || !gvAudioCtx) return;
         stopGvBackingTrack();
         stopSongPlayback();
 
         gvSongPlaying = true;
         updatePlaybackButtonsUI();
         gvAwardXP(10, 'song', song.id);
+
+        // Automatically ensure the score + fretboard are in view when Play is pressed!
+        const focusTarget = (gvState.showFretboard && document.getElementById('song-live-fretboard'))
+            || document.getElementById('song-score-container');
+        if (focusTarget && typeof focusTarget.scrollIntoView === 'function') {
+            focusTarget.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
 
         const mainTrack = song.tracks[gvState.selectedTrackIdx] || song.tracks[0];
         const range = getVisibleBarRange(song);
@@ -277,31 +306,47 @@ function playSongFromMeasure(startBarIdx = gvState.activeMeasureIdx) {
 
         let seqPos = Math.max(0, playSeq.indexOf(Math.max(loopStart, Math.min(loopEnd, startBarIdx))));
         let lastChordSym = song.key || 'C';
-        const bpm = getEffectiveSongBpm(song);
+        let playbackFinishedAt = null;
 
-        const scheduleMeasure = () => {
-            if (!gvSongPlaying) return;
-            const liveBpm = getEffectiveSongBpm(song);
-            const secPerBeat = 60 / liveBpm;
+        // Anchor timeline to hardware AudioContext clock (+60ms initial buffer)
+        let nextBarAudioTime = gvAudioCtx.currentTime + 0.06;
+
+        // Optional count-in scheduled directly on hardware audio clock
+        if (gvState.countIn) {
+            const m0 = mainTrack.measures[playSeq[seqPos]] || { b: 4 };
+            const countBeats = m0.b || 4;
+            const beatSec = 60 / getEffectiveSongBpm(song);
+            for (let i = 0; i < countBeats; i++) {
+                const bt = nextBarAudioTime + i * beatSec;
+                playMetroClick(i === 0, bt);
+                gvBeatQueue.push({ t: bt, beat: i + 1, total: countBeats, label: 'Conteo' });
+            }
+            nextBarAudioTime += countBeats * beatSec;
+        }
+
+        const scheduleNextBar = () => {
+            if (!gvSongPlaying || playbackFinishedAt !== null) return;
             const curBar = playSeq[seqPos];
             const m = mainTrack.measures[curBar];
-            if (!m) { stopSongPlayback(); return; }
+            if (!m) {
+                playbackFinishedAt = nextBarAudioTime;
+                return;
+            }
 
-            gvState.activeMeasureIdx = curBar;
-            ensureMeasureVisibleOnPage(song, curBar);
-            highlightActiveMeasureCard(curBar, null, gvState.scoreLayout !== 'page');
-            updateStickyPlaybackBar();
-
+            const liveBpm = getEffectiveSongBpm(song);
+            const secPerBeat = 60 / liveBpm;
             const beatsInBar = (m.b || 4) * (4 / (m.bt || 4));
-            const barMs = beatsInBar * secPerBeat * 1000;
+            const barSec = beatsInBar * secPerBeat;
+            const barStartT = nextBarAudioTime;
 
-            // Harmonic accompaniment adapted to the song / XML chords (Bajo + Marcante + Caja + Guacharaca)
+            // Harmonic chord inference + sample-accurate accompaniment scheduling
             const chordSym = typeof inferMeasureChordSymbol === 'function'
                 ? inferMeasureChordSymbol(m, song.key, lastChordSym, gvState.transpose)
                 : (song.key || 'C');
             lastChordSym = chordSym;
-            if (typeof scheduleSyncedSongAccompaniment === 'function') {
-                scheduleSyncedSongAccompaniment(song.aire || 'paseo', barMs, chordSym, {
+
+            if (typeof scheduleSyncedSongAccompanimentAt === 'function') {
+                scheduleSyncedSongAccompanimentAt(song.aire || 'paseo', barStartT, barSec, chordSym, {
                     useMarcante: gvState.syncMarcante,
                     useBajo: gvState.syncBajo,
                     useCaja: gvState.syncCaja,
@@ -309,16 +354,18 @@ function playSongFromMeasure(startBarIdx = gvState.activeMeasureIdx) {
                 });
             }
 
-            // Schedule visual beat counter
+            // Visual beat cues
             const numBeats = m.b || 4;
             for (let b = 0; b < numBeats; b++) {
-                setTimeout(() => {
-                    if (!gvSongPlaying) return;
-                    updateVisualBeatCounter(b + 1, numBeats, `${song.title} · c.${m.n} (${formatChordDisplay(chordSym, window.gvNamingMode)})`);
-                }, b * (barMs / numBeats));
+                gvBeatQueue.push({
+                    t: barStartT + b * (barSec / numBeats),
+                    beat: b + 1,
+                    total: numBeats,
+                    label: `${song.title} · c.${m.n} (${formatChordDisplay(chordSym, window.gvNamingMode)})`
+                });
             }
 
-            // Schedule all unmuted tracks for this measure
+            // Schedule all unmuted guitar tracks directly on hardware audio clock!
             song.tracks.forEach((tr, tIdx) => {
                 if (gvState.mutedTracks.has(tIdx)) return;
                 const tm = tr.measures[curBar];
@@ -326,67 +373,96 @@ function playSongFromMeasure(startBarIdx = gvState.activeMeasureIdx) {
                 const isMain = tIdx === gvState.selectedTrackIdx;
                 const cols = groupMeasureColumns(tm);
 
+                if (isMain && !cols.length) {
+                    gvVisualQueue.push({ t: barStartT, mIdx: curBar, cIdx: 0 });
+                }
+
                 cols.forEach((col, cIdx) => {
-                    const delayMs = col.t * secPerBeat * 1000;
-                    setTimeout(() => {
-                        if (!gvSongPlaying) return;
-                        col.notes.forEach(n => {
-                            if (n.r || n.te) return;
-                            if (typeof n.m === 'number') {
-                                // Full natural sustain! If tied (n.ts), extend sustain across the tie!
-                                const tieBonus = n.ts ? (n.d || 1) : 0;
-                                const durSec = Math.max(0.28, ((n.d || 0.5) + tieBonus) * secPerBeat * 1.15);
-                                playGuitarMidiNote(n.m + gvState.transpose, durSec, isMain ? 0.88 : 0.55);
-                            }
-                        });
-                        if (isMain) {
-                            gvState.stepColIdx = cIdx;
-                            highlightScoreNote(curBar, cIdx);
-                            updateFretboardForColumn(song, curBar, cIdx);
+                    const noteT = barStartT + col.t * secPerBeat;
+                    col.notes.forEach(n => {
+                        if (n.r || n.te) return;
+                        if (typeof n.m === 'number') {
+                            const tieBonus = n.ts ? (n.d || 1) : 0;
+                            const durSec = Math.max(0.28, ((n.d || 0.5) + tieBonus) * secPerBeat * 1.15);
+                            playGuitarMidiNote(n.m + gvState.transpose, durSec, isMain ? 0.88 : 0.55, 0, null, noteT);
                         }
-                    }, delayMs);
+                    });
+                    if (isMain) {
+                        gvVisualQueue.push({ t: noteT, mIdx: curBar, cIdx });
+                    }
                 });
             });
 
-            // Advance to next bar in playback sequence
-            gvSongTimerId = setTimeout(() => {
-                if (!gvSongPlaying) return;
-                if (seqPos >= playSeq.length - 1) {
-                    if (isLoop) {
-                        seqPos = 0;
-                        gvState.loopPassCount++;
-                        if (gvState.loopAutoRamp && gvState.loopPassCount % 2 === 0 && gvState.speedPct < 125) {
-                            gvState.speedPct = Math.min(125, gvState.speedPct + 5);
-                            syncTempoSliderWithSong();
-                            updateStickyPlaybackBar();
-                        }
-                    } else {
-                        stopSongPlayback();
-                        return;
+            // Advance pointer to next bar
+            nextBarAudioTime += barSec;
+            if (seqPos >= playSeq.length - 1) {
+                if (isLoop) {
+                    seqPos = 0;
+                    gvState.loopPassCount++;
+                    if (gvState.loopAutoRamp && gvState.loopPassCount % 2 === 0 && gvState.speedPct < 125) {
+                        gvState.speedPct = Math.min(125, gvState.speedPct + 5);
+                        syncTempoSliderWithSong();
                     }
                 } else {
-                    seqPos++;
+                    playbackFinishedAt = nextBarAudioTime;
                 }
-                scheduleMeasure();
-            }, barMs);
+            } else {
+                seqPos++;
+            }
         };
 
-        // Optional count-in
-        if (gvState.countIn) {
-            const m0 = mainTrack.measures[playSeq[seqPos]] || { b: 4 };
-            const countBeats = m0.b || 4;
-            const beatMs = (60 / bpm) * 1000;
-            for (let i = 0; i < countBeats; i++) {
-                setTimeout(() => {
-                    if (!gvSongPlaying) return;
-                    if (typeof playMetroClick === 'function') playMetroClick(i === 0);
-                    updateVisualBeatCounter(i + 1, countBeats, 'Conteo');
-                }, i * beatMs);
+        // Lookahead scheduler: always keep 0.45s of audio pre-scheduled on hardware audio clock!
+        const pumpScheduler = () => {
+            if (!gvSongPlaying || !gvAudioCtx) return;
+            while (playbackFinishedAt === null && nextBarAudioTime < gvAudioCtx.currentTime + 0.45) {
+                scheduleNextBar();
             }
-            gvSongTimerId = setTimeout(scheduleMeasure, countBeats * beatMs);
-        } else {
-            scheduleMeasure();
-        }
+            if (playbackFinishedAt !== null && gvAudioCtx.currentTime >= playbackFinishedAt + 0.15) {
+                stopSongPlayback();
+            }
+        };
+
+        pumpScheduler();
+        gvSchedulerInterval = setInterval(pumpScheduler, 60);
+
+        // 60fps requestAnimationFrame visual playhead sync (ZERO audio blocking!)
+        let lastVisM = -1, lastVisC = -1;
+        const visualLoop = () => {
+            if (!gvSongPlaying || !gvAudioCtx) return;
+            const now = gvAudioCtx.currentTime;
+
+            let latestCue = null;
+            while (gvVisualQueue.length && gvVisualQueue[0].t <= now + 0.015) {
+                latestCue = gvVisualQueue.shift();
+            }
+            if (latestCue && (latestCue.mIdx !== lastVisM || latestCue.cIdx !== lastVisC)) {
+                const measureChanged = latestCue.mIdx !== lastVisM;
+                lastVisM = latestCue.mIdx;
+                lastVisC = latestCue.cIdx;
+                gvState.activeMeasureIdx = latestCue.mIdx;
+                gvState.stepColIdx = latestCue.cIdx;
+
+                if (measureChanged) {
+                    ensureMeasureVisibleOnPage(song, latestCue.mIdx);
+                    highlightActiveMeasureCard(latestCue.mIdx, latestCue.cIdx, gvState.scoreLayout !== 'page');
+                    updatePlaybackBarPositionFast(song, latestCue.mIdx);
+                } else {
+                    highlightScoreNote(latestCue.mIdx, latestCue.cIdx);
+                }
+                updateFretboardForColumn(song, latestCue.mIdx, latestCue.cIdx);
+            }
+
+            let latestBeat = null;
+            while (gvBeatQueue.length && gvBeatQueue[0].t <= now + 0.015) {
+                latestBeat = gvBeatQueue.shift();
+            }
+            if (latestBeat) {
+                updateVisualBeatCounter(latestBeat.beat, latestBeat.total, latestBeat.label);
+            }
+
+            gvVisualRafId = requestAnimationFrame(visualLoop);
+        };
+        gvVisualRafId = requestAnimationFrame(visualLoop);
     });
 }
 
@@ -479,7 +555,7 @@ function updateStickyPlaybackBar() {
                 <button id="free-bar-play-btn" type="button" class="btn btn-primary btn-compact px-2.5 py-1 text-xs">${gvSongPlaying ? '⏹️' : '▶️'}</button>
                 <button id="free-bar-prev-btn" type="button" class="btn btn-secondary btn-compact px-1.5 py-1 text-xs" title="Nota anterior (←)">←</button>
                 <button id="free-bar-next-btn" type="button" class="btn btn-secondary btn-compact px-1.5 py-1 text-xs" title="Nota siguiente (→)">→</button>
-                <span class="text-[11px] font-bold theme-heading whitespace-nowrap">${loopLabel}</span>
+                <span id="fb-bar-pos" class="text-[11px] font-bold theme-heading whitespace-nowrap">${loopLabel}</span>
             </div>
 
             <div class="flex items-center gap-1 shrink-0">
@@ -567,19 +643,20 @@ function renderRepertoireView() {
     const dispKey = song ? formatChordDisplay(transposeChordSymbol(song.key, gvState.transpose, song.fifths < 0), window.gvNamingMode) : 'C';
 
     root.innerHTML = `
-        <!-- Catálogo de Temas Vallenatos -->
-        <section class="theme-panel rounded-xl p-3.5 sm:p-4 space-y-3">
+        <!-- Catálogo de Temas Vallenatos (plegable para que la partitura sea visible inmediatamente sin scroll!) -->
+        <section class="theme-panel rounded-xl p-2.5 sm:p-3.5 space-y-2.5">
             <div class="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                    <h2 class="text-lg sm:text-xl font-extrabold theme-heading">🎸 Repertorio Vallenato (${window.gvAllSongs.length})</h2>
-                    <p class="text-xs theme-muted">Selecciona un tema o carga un MusicXML (.xml) exportado desde Guitar Pro.</p>
-                </div>
-                <label class="btn btn-primary btn-compact cursor-pointer inline-flex items-center gap-1.5">
+                <button id="toggle-catalog-btn" type="button" class="flex items-center gap-1.5 text-left min-w-0">
+                    <span class="text-sm sm:text-base font-extrabold theme-heading">🎸 Repertorio (${window.gvAllSongs.length})</span>
+                    <span class="text-xs font-bold theme-muted">${gvState.catalogOpen ? '▲ Ocultar' : '▼ Cambiar tema'}</span>
+                </button>
+                <label class="btn btn-primary btn-compact cursor-pointer inline-flex items-center gap-1 text-xs">
                     <span>📂 Cargar XML</span>
                     <input type="file" id="xml-file-input" accept=".xml,.musicxml" class="hidden">
                 </label>
             </div>
 
+            <div class="${gvState.catalogOpen || !song ? 'space-y-2.5' : 'hidden'}">
             <div class="flex flex-wrap items-center gap-2">
                 <input id="rep-search-input" type="search" value="${gvState.searchQuery}" placeholder="Buscar tema, artista o tono..." class="flex-1 min-w-[160px] p-2 text-xs sm:text-sm rounded-lg border theme-border">
                 <div class="flex flex-wrap gap-1">
@@ -615,6 +692,7 @@ function renderRepertoireView() {
                         </div>
                     `;
                 }).join('') : `<p class="text-xs theme-muted col-span-full py-4 text-center">No hay temas que coincidan con el filtro.</p>`}
+            </div>
             </div>
         </section>
 
@@ -737,6 +815,10 @@ function renderRepertoireView() {
     `;
 
     // Wire events
+    root.querySelector('#toggle-catalog-btn')?.addEventListener('click', () => {
+        gvState.catalogOpen = !gvState.catalogOpen;
+        renderRepertoireView();
+    });
     root.querySelector('#rep-search-input')?.addEventListener('input', e => {
         gvState.searchQuery = e.target.value;
         renderRepertoireView();
@@ -751,6 +833,7 @@ function renderRepertoireView() {
         btn.addEventListener('click', () => {
             stopSongPlayback();
             gvState.selectedSongId = btn.dataset.selectSong;
+            gvState.catalogOpen = false;
             gvState.selectedTrackIdx = 0;
             gvState.mutedTracks.clear();
             gvState.transpose = 0;

@@ -62,6 +62,24 @@ let gvSongPlaying = false;
 let gvSongTimerId = null;
 let gvSongBpm = 135;
 let gvBeatCounterVisible = true;
+let gvActiveAudioNodes = [];
+
+function registerActiveAudioNode(node) {
+    if (!node) return;
+    gvActiveAudioNodes.push(node);
+    node.onended = () => {
+        const idx = gvActiveAudioNodes.indexOf(node);
+        if (idx !== -1) gvActiveAudioNodes.splice(idx, 1);
+    };
+}
+
+function stopAllScheduledAudioNodes() {
+    const nodes = gvActiveAudioNodes.splice(0);
+    nodes.forEach(n => {
+        try { n.stop(0); } catch (_) {}
+        try { n.disconnect(); } catch (_) {}
+    });
+}
 
 const gvMetroVol = {
     volume: {
@@ -208,7 +226,8 @@ function triggerAudioBuffer(buf, when, gain = 0.65, rate = 1.0, dest = null) {
         g.gain.value = Math.max(0.02, Math.min(1.2, gain));
         src.connect(g);
         g.connect(dest || gvMasterGainNode);
-        const safeT = Math.max(gvAudioCtx.currentTime + 0.003, when || gvAudioCtx.currentTime);
+        const safeT = Math.max(gvAudioCtx.currentTime + 0.004, when || gvAudioCtx.currentTime);
+        registerActiveAudioNode(src);
         src.start(safeT);
     } catch (_) {}
 }
@@ -274,8 +293,9 @@ function setGvGuitarPreset(preset) {
 
 /**
  * Plays a REAL studio-recorded Acoustic Nylon / Steel / Electric guitar note with FULL NATURAL SUSTAIN!
+ * Accepts either relative timeOffset (seconds from now) OR exact AudioContext time via `exactWhen`.
  */
-function playGuitarMidiNote(midi, durationSec = 0.9, velocity = 0.88, timeOffset = 0, presetOverride = null) {
+function playGuitarMidiNote(midi, durationSec = 0.9, velocity = 0.88, timeOffset = 0, presetOverride = null, exactWhen = null) {
     if (!gvAudioReady || !gvAudioCtx || typeof midi !== 'number') return;
     try {
         const ctx = gvAudioCtx;
@@ -287,7 +307,6 @@ function playGuitarMidiNote(midi, durationSec = 0.9, velocity = 0.88, timeOffset
         let playbackRate = 1.0;
 
         if (bank && bank.size > 0) {
-            // Find closest real recorded anchor note
             let bestMidi = 64, bestDist = 999;
             for (const anchorMidi of bank.keys()) {
                 const d = Math.abs(midi - anchorMidi);
@@ -309,8 +328,9 @@ function playGuitarMidiNote(midi, durationSec = 0.9, velocity = 0.88, timeOffset
         src.playbackRate.value = playbackRate;
 
         const g = ctx.createGain();
-        const startT = ctx.currentTime + Math.max(0, timeOffset);
-        // Let notes ring naturally! Real guitar notes always have a gentle natural release tail!
+        const startT = typeof exactWhen === 'number'
+            ? Math.max(ctx.currentTime + 0.004, exactWhen)
+            : (ctx.currentTime + Math.max(0.004, timeOffset));
         const holdDur = Math.max(0.28, Math.min(3.4, durationSec));
         const releaseTail = preset === 'nylon' ? 0.55 : 0.70;
         const vel = Math.min(1.15, Math.max(0.15, velocity * 1.05));
@@ -322,45 +342,53 @@ function playGuitarMidiNote(midi, durationSec = 0.9, velocity = 0.88, timeOffset
 
         src.connect(g);
         g.connect(gvBodyEqNode || gvMasterGainNode);
+        registerActiveAudioNode(src);
         src.start(startT);
         src.stop(startT + holdDur + releaseTail + 0.05);
     } catch (_) {}
 }
 
-function playGuitarChordMidis(midis, durationSec = 1.0, strumDelay = 0.022, direction = 'down', velocity = 0.74) {
-    if (!Array.isArray(midis) || !midis.length) return;
-    ensureGvAudioReady().then(ok => {
-        if (!ok) return;
-        const sorted = [...midis].sort((a, b) => (direction === 'up' ? b - a : a - b));
-        sorted.forEach((m, i) => {
-            playGuitarMidiNote(m, durationSec, velocity, i * strumDelay);
-        });
+function playGuitarChordMidisAt(midis, exactWhen, durationSec = 1.0, strumDelay = 0.016, direction = 'down', velocity = 0.74) {
+    if (!Array.isArray(midis) || !midis.length || !gvAudioReady) return;
+    const sorted = [...midis].sort((a, b) => (direction === 'up' ? b - a : a - b));
+    sorted.forEach((m, i) => {
+        playGuitarMidiNote(m, durationSec, velocity, 0, null, exactWhen + i * strumDelay);
     });
 }
 
-function playWarmBassNote(midi, durationSec = 0.52, velocity = 0.80) {
+function playGuitarChordMidis(midis, durationSec = 1.0, strumDelay = 0.022, direction = 'down', velocity = 0.74) {
+    if (!Array.isArray(midis) || !midis.length) return;
+    ensureGvAudioReady().then(ok => {
+        if (!ok || !gvAudioCtx) return;
+        playGuitarChordMidisAt(midis, gvAudioCtx.currentTime + 0.005, durationSec, strumDelay, direction, velocity);
+    });
+}
+
+function playWarmBassNote(midi, durationSec = 0.52, velocity = 0.80, exactWhen = null) {
     if (!gvAudioReady || !gvAudioCtx || typeof midi !== 'number') return;
     try {
         const ctx = gvAudioCtx;
         const freq = 440 * Math.pow(2, (midi - 69) / 12);
-        const now = ctx.currentTime;
+        const startT = typeof exactWhen === 'number'
+            ? Math.max(ctx.currentTime + 0.004, exactWhen)
+            : ctx.currentTime + 0.004;
 
         const osc1 = ctx.createOscillator();
         const osc2 = ctx.createOscillator();
         osc1.type = 'triangle';
         osc2.type = 'sine';
-        osc1.frequency.setValueAtTime(freq, now);
-        osc2.frequency.setValueAtTime(freq * 2, now);
+        osc1.frequency.setValueAtTime(freq, startT);
+        osc2.frequency.setValueAtTime(freq * 2, startT);
 
         const lp = ctx.createBiquadFilter();
         lp.type = 'lowpass';
-        lp.frequency.setValueAtTime(520, now);
-        lp.frequency.exponentialRampToValueAtTime(210, now + durationSec);
+        lp.frequency.setValueAtTime(520, startT);
+        lp.frequency.exponentialRampToValueAtTime(210, startT + durationSec);
 
         const g = ctx.createGain();
-        g.gain.setValueAtTime(0.001, now);
-        g.gain.linearRampToValueAtTime(velocity * 0.55, now + 0.012);
-        g.gain.exponentialRampToValueAtTime(0.001, now + durationSec);
+        g.gain.setValueAtTime(0.001, startT);
+        g.gain.linearRampToValueAtTime(velocity * 0.55, startT + 0.012);
+        g.gain.exponentialRampToValueAtTime(0.001, startT + durationSec);
 
         const g2 = ctx.createGain();
         g2.gain.value = 0.18;
@@ -371,30 +399,35 @@ function playWarmBassNote(midi, durationSec = 0.52, velocity = 0.80) {
         lp.connect(g);
         g.connect(gvMasterGainNode);
 
-        osc1.start(now);
-        osc2.start(now);
-        osc1.stop(now + durationSec + 0.04);
-        osc2.stop(now + durationSec + 0.04);
+        registerActiveAudioNode(osc1);
+        registerActiveAudioNode(osc2);
+        osc1.start(startT);
+        osc2.start(startT);
+        osc1.stop(startT + durationSec + 0.04);
+        osc2.stop(startT + durationSec + 0.04);
     } catch (_) {}
 }
 
-function playMetroClick(isAccent) {
+function playMetroClick(isAccent, exactWhen = null) {
     if (!gvAudioReady || !gvAudioCtx) return;
     try {
         const ctx = gvAudioCtx;
-        const now = ctx.currentTime;
+        const startT = typeof exactWhen === 'number'
+            ? Math.max(ctx.currentTime + 0.004, exactWhen)
+            : ctx.currentTime + 0.004;
         const osc = ctx.createOscillator();
         const g = ctx.createGain();
         const volLin = Math.pow(10, (gvMetroVolDb || 0) / 20) * 0.45;
         osc.type = 'sine';
-        osc.frequency.setValueAtTime(isAccent ? 1280 : 880, now);
-        osc.frequency.exponentialRampToValueAtTime(isAccent ? 640 : 440, now + 0.035);
-        g.gain.setValueAtTime(Math.min(0.9, volLin), now);
-        g.gain.exponentialRampToValueAtTime(0.001, now + 0.045);
+        osc.frequency.setValueAtTime(isAccent ? 1280 : 880, startT);
+        osc.frequency.exponentialRampToValueAtTime(isAccent ? 640 : 440, startT + 0.035);
+        g.gain.setValueAtTime(Math.min(0.9, volLin), startT);
+        g.gain.exponentialRampToValueAtTime(0.001, startT + 0.045);
         osc.connect(g);
         g.connect(gvMasterGainNode);
-        osc.start(now);
-        osc.stop(now + 0.05);
+        registerActiveAudioNode(osc);
+        osc.start(startT);
+        osc.stop(startT + 0.05);
     } catch (_) {}
 }
 
@@ -542,11 +575,11 @@ function triggerAireAccompanimentStep(aireId, step, stepsPerBar, voicing, now, o
     const bGain = useBajo ? scale * getInstGain('bajo') : 0;
     if (bGain > 0) {
         if (step === 0) {
-            playWarmBassNote(voicing.bass, 0.50, 0.85 * bGain);
+            playWarmBassNote(voicing.bass, 0.50, 0.85 * bGain, now);
         } else if ((stepsPerBar === 8 && (step === 3 || step === 4))
             || (stepsPerBar === 6 && step === 4)
             || (stepsPerBar === 4 && step === 3)) {
-            playWarmBassNote(step === 3 && stepsPerBar === 8 ? voicing.bass : voicing.fifth, 0.34, 0.72 * bGain);
+            playWarmBassNote(step === 3 && stepsPerBar === 8 ? voicing.bass : voicing.fifth, 0.34, 0.72 * bGain, now);
         }
     }
 
@@ -554,18 +587,18 @@ function triggerAireAccompanimentStep(aireId, step, stepsPerBar, voicing, now, o
     if (mGain > 0) {
         if (stepsPerBar === 8) {
             if (step === 1 || step === 3 || step === 7) {
-                playGuitarChordMidis(voicing.chord, 0.28, 0.012, 'up', 0.44 * mGain);
+                playGuitarChordMidisAt(voicing.chord, now, 0.28, 0.012, 'up', 0.44 * mGain);
             } else if (step === 5) {
-                playGuitarChordMidis(voicing.chord, 0.32, 0.014, 'down', 0.46 * mGain);
+                playGuitarChordMidisAt(voicing.chord, now, 0.32, 0.014, 'down', 0.46 * mGain);
             } else if ((step === 2 || step === 6) && gvPercBuffers) {
                 triggerAudioBuffer(gvPercBuffers.chancleteo, now, 0.46 * mGain);
             }
         } else if (stepsPerBar === 6) {
-            if (step === 1) playGuitarChordMidis(voicing.chord, 0.26, 0.012, 'down', 0.44 * mGain);
-            if (step === 2 || step === 5) playGuitarChordMidis(voicing.chord, 0.22, 0.011, 'up', 0.38 * mGain);
+            if (step === 1) playGuitarChordMidisAt(voicing.chord, now, 0.26, 0.012, 'down', 0.44 * mGain);
+            if (step === 2 || step === 5) playGuitarChordMidisAt(voicing.chord, now, 0.22, 0.011, 'up', 0.38 * mGain);
             if (step === 3 && gvPercBuffers) triggerAudioBuffer(gvPercBuffers.chancleteo, now, 0.48 * mGain);
         } else {
-            if (step === 1) playGuitarChordMidis(voicing.chord, 0.34, 0.016, 'down', 0.46 * mGain);
+            if (step === 1) playGuitarChordMidisAt(voicing.chord, now, 0.34, 0.016, 'down', 0.46 * mGain);
             if (step === 2 && gvPercBuffers) triggerAudioBuffer(gvPercBuffers.chancleteo, now, 0.44 * mGain);
         }
     }
@@ -706,25 +739,25 @@ function toggleGvBackingTrack(aireId, chords) {
     else startGvBackingTrack(aireId || gvBackingAire, chords);
 }
 
-function scheduleSyncedSongAccompaniment(aireId, barMs, chordSymbol, layers = {}) {
+/**
+ * Sample-accurate Web Audio scheduling for one full measure of accompaniment (ZERO setTimeout drift!).
+ */
+function scheduleSyncedSongAccompanimentAt(aireId, barStartAudioTime, barDurationSec, chordSymbol, layers = {}) {
     if (!gvAudioCtx) return;
     const { useMarcante = false, useBajo = false, useCaja = false, useGuacha = false } = layers;
     if (!useMarcante && !useBajo && !useCaja && !useGuacha) return;
 
     const steps = aireId === 'merengue' ? 6 : aireId === 'son' ? 4 : 8;
-    const stepMs = barMs / steps;
+    const stepSec = barDurationSec / steps;
     const voicing = chordSymbolToMidis(chordSymbol || 'C');
     for (let s = 0; s < steps; s++) {
-        setTimeout(() => {
-            if (!gvSongPlaying || !gvAudioCtx) return;
-            triggerAireAccompanimentStep(aireId, s, steps, voicing, gvAudioCtx.currentTime, {
-                useMarcante,
-                useBajo,
-                useCaja,
-                useGuacha,
-                scale: 0.78
-            });
-        }, s * stepMs);
+        triggerAireAccompanimentStep(aireId, s, steps, voicing, barStartAudioTime + s * stepSec, {
+            useMarcante,
+            useBajo,
+            useCaja,
+            useGuacha,
+            scale: 0.78
+        });
     }
 }
 
