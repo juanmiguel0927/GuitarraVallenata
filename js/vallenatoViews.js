@@ -9,6 +9,9 @@ const gvState = {
     transpose: 0,            // -6 .. +6 semitones
     capo: 0,                 // 0 .. 7 fret capo
     speedPct: 100,           // 50 .. 125 %
+    scoreZoom: (() => { try { const z = parseInt(localStorage.getItem('gvScoreZoom'), 10); return (!isNaN(z) && z >= 70 && z <= 150) ? z : 100; } catch (_) { return 100; } })(),
+    showFretboard: (() => { try { const v = localStorage.getItem('gvShowFretboard'); return v === null ? true : v === 'true'; } catch (_) { return true; } })(),
+    pinFretboard: (() => { try { return localStorage.getItem('gvPinFretboard') === 'true'; } catch (_) { return false; } })(),
     syncPercussion: false,   // Caja + Guacharaca synced with score playback
     loopAutoRamp: false,     // +5% speed every 2 loop passes
     loopPassCount: 0,
@@ -99,6 +102,9 @@ function updatePlaybackButtonsUI() {
 function updateFretboardForColumn(song, measureIdx, colIdx) {
     const fbEl = document.getElementById('song-live-fretboard');
     if (!fbEl || !song) return;
+    fbEl.classList.toggle('hidden', !gvState.showFretboard);
+    fbEl.classList.toggle('gv-fretboard-pinned', gvState.showFretboard && gvState.pinFretboard);
+    if (!gvState.showFretboard) return;
     const track = song.tracks[gvState.selectedTrackIdx] || song.tracks[0];
     const measure = track && track.measures[measureIdx];
     if (!measure) return;
@@ -292,6 +298,37 @@ function stepSongNote(delta) {
     }
 }
 
+function setScoreZoom(nextZoom) {
+    const clamped = Math.max(70, Math.min(150, Math.round(nextZoom / 10) * 10));
+    gvState.scoreZoom = clamped;
+    try { localStorage.setItem('gvScoreZoom', String(clamped)); } catch (_) {}
+    renderRepertoireView();
+}
+
+function toggleShowFretboard() {
+    gvState.showFretboard = !gvState.showFretboard;
+    if (!gvState.showFretboard) gvState.pinFretboard = false;
+    try {
+        localStorage.setItem('gvShowFretboard', String(gvState.showFretboard));
+        localStorage.setItem('gvPinFretboard', String(gvState.pinFretboard));
+    } catch (_) {}
+    const song = getActiveSong();
+    if (song) updateFretboardForColumn(song, gvState.activeMeasureIdx, gvState.stepColIdx);
+    updateStickyPlaybackBar();
+}
+
+function togglePinFretboard() {
+    if (!gvState.showFretboard) gvState.showFretboard = true;
+    gvState.pinFretboard = !gvState.pinFretboard;
+    try {
+        localStorage.setItem('gvShowFretboard', String(gvState.showFretboard));
+        localStorage.setItem('gvPinFretboard', String(gvState.pinFretboard));
+    } catch (_) {}
+    const song = getActiveSong();
+    if (song) updateFretboardForColumn(song, gvState.activeMeasureIdx, gvState.stepColIdx);
+    updateStickyPlaybackBar();
+}
+
 function updateStickyPlaybackBar() {
     const bar = document.getElementById('free-playback-bar');
     if (!bar) return;
@@ -304,21 +341,29 @@ function updateStickyPlaybackBar() {
     const effBpm = getEffectiveSongBpm(song);
     const loopLabel = (gvState.loopA !== null && gvState.loopB !== null)
         ? `Bucle c.${Math.min(gvState.loopA, gvState.loopB) + 1}–${Math.max(gvState.loopA, gvState.loopB) + 1}`
-        : 'Sin bucle';
+        : `c.${gvState.activeMeasureIdx + 1}/${song.totalMeasures}`;
 
     bar.innerHTML = `
         <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="flex items-center gap-2 min-w-0">
-                <button id="free-bar-play-btn" type="button" class="btn btn-primary btn-compact">${gvSongPlaying ? '⏹️ Detener' : '▶️ Reproducir'}</button>
-                <button id="free-bar-prev-btn" type="button" class="btn btn-secondary btn-compact" title="Nota anterior (←)">←</button>
-                <button id="free-bar-next-btn" type="button" class="btn btn-secondary btn-compact" title="Nota siguiente (→)">→</button>
-                <div class="text-xs leading-tight truncate">
-                    <div class="font-extrabold theme-heading truncate">${song.title}</div>
-                    <div class="theme-muted">c.${gvState.activeMeasureIdx + 1}/${song.totalMeasures} · ${effBpm} BPM (${gvState.speedPct}%) · ${loopLabel}</div>
+            <div class="flex items-center gap-1.5 min-w-0">
+                <button id="free-bar-play-btn" type="button" class="btn btn-primary btn-compact">${gvSongPlaying ? '⏹️' : '▶️'} <span class="hidden sm:inline">${gvSongPlaying ? 'Detener' : 'Play'}</span></button>
+                <button id="free-bar-prev-btn" type="button" class="btn btn-secondary btn-compact px-2" title="Nota anterior (←)">←</button>
+                <button id="free-bar-next-btn" type="button" class="btn btn-secondary btn-compact px-2" title="Nota siguiente (→)">→</button>
+                <div class="text-[11px] sm:text-xs leading-tight truncate pl-0.5">
+                    <div class="font-extrabold theme-heading truncate max-w-[130px] sm:max-w-[220px]">${song.title}</div>
+                    <div class="theme-muted">${loopLabel} · ${effBpm} BPM</div>
                 </div>
             </div>
-            <div class="flex items-center gap-1.5 flex-wrap">
-                ${[65, 80, 100].map(sp => `<button type="button" data-speed="${sp}" class="pill-toggle-btn ${gvState.speedPct === sp ? 'active' : ''}">${sp}%</button>`).join('')}
+
+            <div class="flex items-center gap-1 flex-wrap">
+                ${[65, 80, 100].map(sp => `<button type="button" data-speed="${sp}" class="pill-toggle-btn text-[11px] px-2 py-1 ${gvState.speedPct === sp ? 'active' : ''}">${sp}%</button>`).join('')}
+                <span class="mx-0.5 opacity-30">|</span>
+                <button id="score-zoom-out" type="button" class="btn btn-secondary btn-compact px-2 text-xs" title="Alejar partitura (Zoom Out)">🔍−</button>
+                <span class="font-mono text-[11px] font-bold theme-heading w-9 text-center">${gvState.scoreZoom}%</span>
+                <button id="score-zoom-in" type="button" class="btn btn-secondary btn-compact px-2 text-xs" title="Acercar partitura (Zoom In)">🔍+</button>
+                <span class="mx-0.5 opacity-30">|</span>
+                <button id="toggle-fb-btn" type="button" class="pill-toggle-btn text-[11px] px-2 py-1 ${gvState.showFretboard ? 'active' : ''}" title="Mostrar u ocultar diapasón">🎸 ${gvState.showFretboard ? 'Diapasón' : 'Sin Diap.'}</button>
+                ${gvState.showFretboard ? `<button id="pin-fb-btn" type="button" class="pill-toggle-btn text-[11px] px-2 py-1 ${gvState.pinFretboard ? 'active' : ''}" title="Mantener diapasón siempre visible al bajar">📌 ${gvState.pinFretboard ? 'Fijo' : 'Fijar'}</button>` : ''}
             </div>
         </div>
     `;
@@ -328,6 +373,10 @@ function updateStickyPlaybackBar() {
     });
     bar.querySelector('#free-bar-prev-btn')?.addEventListener('click', () => stepSongNote(-1));
     bar.querySelector('#free-bar-next-btn')?.addEventListener('click', () => stepSongNote(1));
+    bar.querySelector('#score-zoom-out')?.addEventListener('click', () => setScoreZoom(gvState.scoreZoom - 10));
+    bar.querySelector('#score-zoom-in')?.addEventListener('click', () => setScoreZoom(gvState.scoreZoom + 10));
+    bar.querySelector('#toggle-fb-btn')?.addEventListener('click', toggleShowFretboard);
+    bar.querySelector('#pin-fb-btn')?.addEventListener('click', togglePinFretboard);
     bar.querySelectorAll('[data-speed]').forEach(btn => {
         btn.addEventListener('click', () => {
             gvState.speedPct = parseInt(btn.dataset.speed, 10);
@@ -511,8 +560,8 @@ function renderRepertoireView() {
                 `).join('')}
             </div>` : ''}
 
-            <!-- Diapasón Interactivo Sincronizado -->
-            <div id="song-live-fretboard" class="p-2.5 rounded-xl border theme-border bg-slate-500/5"></div>
+            <!-- Diapasón Interactivo Sincronizado (visible/oculto o fijo desde la barra de reproducción) -->
+            <div id="song-live-fretboard" class="p-2.5 rounded-xl border theme-border bg-slate-500/5 ${gvState.showFretboard ? '' : 'hidden'} ${gvState.showFretboard && gvState.pinFretboard ? 'gv-fretboard-pinned' : ''}"></div>
 
             <!-- Visor VexFlow Partitura + Tablatura -->
             <div id="song-score-container" class="pt-1"></div>
@@ -683,6 +732,7 @@ function renderRepertoireView() {
         viewMode: gvState.viewMode,
         transpose: gvState.transpose,
         capo: gvState.capo,
+        scoreZoom: gvState.scoreZoom,
         loopA: gvState.loopA,
         loopB: gvState.loopB,
         activeMeasureIdx: gvState.activeMeasureIdx,

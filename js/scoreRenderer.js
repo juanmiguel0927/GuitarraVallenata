@@ -180,11 +180,10 @@ function renderMeasureCard(measure, measureIdx, opts) {
         const showStaff = viewMode === 'both' || viewMode === 'staff';
         const showTab = viewMode === 'both' || viewMode === 'tab';
 
-        // Generous dynamic width so dense 8th/16th-note measures NEVER clip on the right!
-        const headerAllowance = (isFirstInRow ? 46 : 12) + (measureIdx === 0 ? 78 : 0);
-        const perColPx = cols.length > 10 ? 30 : 38;
-        const width = Math.max(300, headerAllowance + Math.max(4, cols.length) * perColPx + 34);
-        const height = (showStaff && showTab) ? 260 : showTab ? 142 : 128;
+        // UNIFORM width across EVERY measure of the song so staff lines, noteheads & TAB numbers
+        // always have the EXACT SAME visual size!
+        const width = Math.max(420, opts.uniformWidth || 420);
+        const height = (showStaff && showTab) ? 256 : showTab ? 140 : 126;
 
         const renderer = new VF.Renderer(svgWrap, VF.Renderer.Backends.SVG);
         renderer.resize(width, height);
@@ -391,8 +390,10 @@ function renderMeasureCard(measure, measureIdx, opts) {
 
         const svgEl = svgWrap.querySelector('svg');
         if (svgEl) {
+            const zoomPct = Math.max(70, Math.min(160, opts.scoreZoom || 100));
             svgEl.setAttribute('viewBox', `0 0 ${width} ${height}`);
-            svgEl.style.width = '100%';
+            svgEl.style.width = zoomPct > 100 ? `${zoomPct}%` : '100%';
+            svgEl.style.minWidth = `${Math.round(width * (zoomPct / 100) * 0.72)}px`;
             svgEl.style.height = 'auto';
             if (!svgEl.querySelector('.gv-note-col')) {
                 svgEl.querySelectorAll('.vf-stavenote').forEach((el, idx) => {
@@ -427,7 +428,7 @@ function renderFallbackMeasureText(cols, transpose, tuning, namingMode, preferFl
 }
 
 /**
- * Renders an entire Vallenato song (or selected section range) in a spacious 2-col desktop / 1-col mobile grid.
+ * Renders an entire Vallenato song with 100% uniform measure scale & interactive Zoom In/Out.
  */
 function renderSongScoreGrid(container, song, state = {}) {
     if (!container || !song) return;
@@ -438,11 +439,30 @@ function renderSongScoreGrid(container, song, state = {}) {
     const total = track.measures.length;
     const startBar = Math.max(0, state.startBar || 0);
     const endBar = Math.min(total - 1, state.endBar !== undefined ? state.endBar : total - 1);
-    const colsPerRow = window.innerWidth >= 768 ? 2 : 1;
+    const zoomPct = Math.max(70, Math.min(160, state.scoreZoom || 100));
+
+    // Compute ONE uniform internal width for the whole song so EVERY measure has the exact same visual scale!
+    let maxCols = 8;
+    for (let i = startBar; i <= endBar; i++) {
+        const cLen = groupMeasureColumns(track.measures[i]).length;
+        if (cLen > maxCols) maxCols = cLen;
+    }
+    const uniformWidth = Math.max(420, Math.min(540, 120 + maxCols * 26));
+
+    // Responsive column count guided by Zoom level
+    let gridClass = 'grid grid-cols-1 md:grid-cols-2 gap-3';
+    let colsPerRow = window.innerWidth >= 768 ? 2 : 1;
+    if (zoomPct >= 120) {
+        gridClass = 'grid grid-cols-1 gap-3';
+        colsPerRow = 1;
+    } else if (zoomPct <= 80) {
+        gridClass = 'grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2.5';
+        colsPerRow = window.innerWidth >= 1280 ? 3 : window.innerWidth >= 640 ? 2 : 1;
+    }
 
     container.innerHTML = '';
     const grid = document.createElement('div');
-    grid.className = 'grid grid-cols-1 md:grid-cols-2 gap-3';
+    grid.className = gridClass;
 
     for (let i = startBar; i <= endBar; i++) {
         const isFirstInRow = ((i - startBar) % colsPerRow) === 0;
@@ -450,6 +470,8 @@ function renderSongScoreGrid(container, song, state = {}) {
             viewMode: state.viewMode || 'both',
             transpose: state.transpose || 0,
             capo: state.capo || 0,
+            uniformWidth,
+            scoreZoom: zoomPct,
             tuning: track.tuning,
             namingMode: window.gvNamingMode || 'american',
             isFirstInRow,

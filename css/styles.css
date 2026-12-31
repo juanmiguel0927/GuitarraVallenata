@@ -2092,3 +2092,40 @@ body.gv-atril-mode footer {
 body.gv-atril-mode .dashboard-layout {
     grid-template-columns: minmax(0, 1fr) !important;
 }
+
+
+/* Garantiza position:sticky en TODOS los dispositivos (celular, tablet y PC) sin desbordamiento */
+html,
+body,
+.app-shell {
+    overflow-x: clip !important;
+}
+
+#free-playback-bar.sticky-playback-bar {
+    position: sticky;
+    top: 0.25rem;
+    z-index: 48;
+    backdrop-filter: blur(10px);
+    box-shadow: 0 8px 22px -6px rgba(15, 23, 42, 0.28);
+}
+
+.gv-fretboard-pinned {
+    position: sticky;
+    top: 4.4rem;
+    z-index: 44;
+    background-color: var(--bg-panel) !important;
+    box-shadow: 0 10px 24px -8px rgba(15, 23, 42, 0.32);
+    border-color: var(--accent-gold) !important;
+}
+
+@media (max-width: 639px) {
+    #free-playback-bar.sticky-playback-bar {
+        top: 0;
+        border-radius: 0.75rem;
+        padding: 0.5rem 0.6rem;
+    }
+
+    .gv-fretboard-pinned {
+        top: 5.5rem;
+    }
+}
