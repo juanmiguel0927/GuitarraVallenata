@@ -1,4 +1,4 @@
-const CACHE_NAME = 'guitarra-vallenata-v14';
+const CACHE_NAME = 'guitarra-vallenata-v15';
 const LOCAL_ASSETS = [
     './',
     './index.html',

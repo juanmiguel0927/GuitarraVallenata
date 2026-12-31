@@ -598,32 +598,34 @@ function updateStickyPlaybackBar() {
 
     const showPinBtn = gvState.showFretboard && gvState.scoreLayout === 'list';
     bar.innerHTML = `
-        <div class="flex items-center justify-between gap-1 flex-nowrap overflow-x-auto no-scrollbar">
-            <div class="flex items-center gap-1 shrink-0">
-                <button id="free-bar-play-btn" type="button" class="btn btn-primary btn-compact px-2.5 py-1 text-xs">${gvSongPlaying ? '⏹️' : '▶️'}</button>
-                <button id="free-bar-prev-btn" type="button" class="btn btn-secondary btn-compact px-1.5 py-1 text-xs" title="Nota anterior (←)">←</button>
-                <button id="free-bar-next-btn" type="button" class="btn btn-secondary btn-compact px-1.5 py-1 text-xs" title="Nota siguiente (→)">→</button>
+        <div class="flex items-center justify-between gap-1">
+            <div class="flex items-center gap-1 min-w-0">
+                <button id="free-bar-play-btn" type="button" class="btn btn-primary btn-compact px-2 py-1 text-xs shrink-0">${gvSongPlaying ? '⏹️' : '▶️'}</button>
+                <button id="free-bar-prev-btn" type="button" class="btn btn-secondary btn-compact px-1.5 py-1 text-xs shrink-0" title="Nota anterior (←)">←</button>
+                <button id="free-bar-next-btn" type="button" class="btn btn-secondary btn-compact px-1.5 py-1 text-xs shrink-0" title="Nota siguiente (→)">→</button>
                 <span id="fb-bar-pos" class="text-[11px] font-bold theme-heading whitespace-nowrap">${loopLabel}</span>
                 <span id="fb-bar-chord-beat" class="hidden px-1.5 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-500/20 text-amber-700 dark:text-amber-300 whitespace-nowrap"></span>
             </div>
 
             <div class="flex items-center gap-1 shrink-0">
-                <button id="toggle-guide-btn" type="button" class="pill-toggle-btn text-[10px] px-1.5 py-0.5 ${gvState.muteGuide ? '' : 'active'}" title="${gvState.muteGuide ? 'Activar guitarra guía' : 'Silenciar guitarra guía (Modo Solo Pista)'}">${gvState.muteGuide ? '🔇 Pista' : '🔊 Guía'}</button>
-                <button id="toggle-layout-bar-btn" type="button" class="pill-toggle-btn text-[10px] px-1.5 py-0.5 ${gvState.scoreLayout === 'page' ? 'active' : ''}" title="Cambiar entre Sin Scroll y Lista Completa">${gvState.scoreLayout === 'page' ? '📄' : '📜'}</button>
-                <button id="score-zoom-out" type="button" class="btn btn-secondary btn-compact px-1.5 py-1 text-[11px]" title="Alejar partitura">🔍−</button>
-                <span class="font-mono text-[10px] font-bold theme-heading w-7 text-center">${gvState.scoreZoom}%</span>
-                <button id="score-zoom-in" type="button" class="btn btn-secondary btn-compact px-1.5 py-1 text-[11px]" title="Acercar partitura">🔍+</button>
+                <button id="toggle-guide-btn" type="button" class="pill-toggle-btn text-[11px] px-1.5 py-0.5 ${gvState.muteGuide ? '' : 'active'}" title="${gvState.muteGuide ? 'Activar guitarra guía' : 'Silenciar guitarra guía (Modo Solo Pista)'}">${gvState.muteGuide ? '🔇' : '🔊'}</button>
+                <button id="toggle-layout-bar-btn" type="button" class="pill-toggle-btn text-[11px] px-1.5 py-0.5 ${gvState.scoreLayout === 'page' ? 'active' : ''}" title="Cambiar entre Sin Scroll y Lista Completa">${gvState.scoreLayout === 'page' ? '📄' : '📜'}</button>
                 <button id="toggle-fb-btn" type="button" class="pill-toggle-btn text-[11px] px-1.5 py-0.5 ${gvState.showFretboard ? 'active' : ''}" title="Mostrar u ocultar diapasón">🎸</button>
                 ${showPinBtn ? `<button id="pin-fb-btn" type="button" class="pill-toggle-btn text-[11px] px-1.5 py-0.5 ${gvState.pinFretboard ? 'active' : ''}" title="Fijar diapasón al bajar">📌</button>` : ''}
             </div>
         </div>
-        <!-- Fila 2 compacta: velocidad rápida + línea de tiempo -->
-        <div class="flex items-center gap-1.5 mt-1 pt-1 border-t theme-border">
-            <div class="flex items-center gap-1 shrink-0">
+        <!-- Fila 2 compacta: velocidad rápida + línea de tiempo + Zoom sin scroll horizontal -->
+        <div class="flex items-center gap-1 mt-1 pt-1 border-t theme-border">
+            <div class="flex items-center gap-0.5 shrink-0">
                 ${[65, 80, 100].map(sp => `<button type="button" data-speed="${sp}" class="pill-toggle-btn text-[10px] px-1.5 py-0.5 ${gvState.speedPct === sp ? 'active' : ''}">${sp}%</button>`).join('')}
             </div>
-            <input id="song-timeline-slider" type="range" min="0" max="${Math.max(0, song.totalMeasures - 1)}" value="${gvState.activeMeasureIdx}" class="flex-1 min-w-[50px] h-1.5 accent-amber-500 cursor-pointer" aria-label="Progreso del tema por compás">
+            <input id="song-timeline-slider" type="range" min="0" max="${Math.max(0, song.totalMeasures - 1)}" value="${gvState.activeMeasureIdx}" class="flex-1 min-w-[44px] h-1.5 accent-amber-500 cursor-pointer" aria-label="Progreso del tema por compás">
             <span class="font-mono text-[10px] font-bold theme-subtle shrink-0">${effBpm}</span>
+            <div class="flex items-center gap-0.5 shrink-0 pl-0.5">
+                <button id="score-zoom-out" type="button" class="btn btn-secondary btn-compact px-1.5 py-0.5 text-[10px]" title="Alejar partitura">−</button>
+                <span class="font-mono text-[10px] font-bold theme-heading w-7 text-center">${gvState.scoreZoom}%</span>
+                <button id="score-zoom-in" type="button" class="btn btn-secondary btn-compact px-1.5 py-0.5 text-[10px]" title="Acercar partitura">+</button>
+            </div>
         </div>
     `;
     // Dynamically sync pinned fretboard top offset to EXACT bar height (zero overlap on any phone!)
