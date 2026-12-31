@@ -169,11 +169,11 @@ function renderGuitarFretboard(container, opts = {}) {
 
     svg += `</svg>`;
     container.innerHTML = `
-        <div class="flex items-center justify-between gap-2 mb-1.5 px-1">
-            <span class="text-xs font-bold theme-heading">🎸 ${title}</span>
-            <span class="text-[11px] theme-muted">Trastes ${minFret}–${maxFret}</span>
+        <div class="gv-fb-header flex items-center justify-between gap-2 mb-1.5 px-1">
+            <span class="text-xs font-bold theme-heading truncate">🎸 ${title}</span>
+            <span class="text-[11px] theme-muted shrink-0">Trastes ${minFret}–${maxFret}</span>
         </div>
-        <div class="overflow-x-auto pb-1">${svg}</div>
+        <div class="overflow-x-auto pb-0.5">${svg}</div>
     `;
 
     // Wire tap-to-play on every fret

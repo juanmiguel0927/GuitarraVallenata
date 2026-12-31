@@ -2221,43 +2221,111 @@ body.gv-mobile-playing .app-shell {
 }
 
 body.gv-mobile-playing #song-studio-section {
-    margin-top: 0.25rem !important;
-    padding: 0.35rem !important;
+    margin-top: 0.2rem !important;
+    padding: 0.2rem !important;
     border: none !important;
     box-shadow: none !important;
     background: transparent !important;
 }
 
 body.gv-mobile-playing #song-live-fretboard {
-    padding: 0.25rem 0.35rem !important;
-    margin-bottom: 0.25rem !important;
+    padding: 0.2rem 0.3rem !important;
+    margin-bottom: 0.2rem !important;
+}
+
+body.gv-mobile-playing #song-live-fretboard .gv-fb-header {
+    display: none !important;
 }
 
 body.gv-mobile-playing #song-live-fretboard svg {
-    max-height: 112px !important;
+    max-height: 104px !important;
 }
 
 body.gv-mobile-playing .gv-score-systems {
-    gap: 0.35rem !important;
+    gap: 0.25rem !important;
 }
 
-body.gv-mobile-playing .gv-measure-svg svg {
-    max-height: 29dvh;
+/* En Sin Scroll + Pantalla Completa: Flexbox exacto a 100dvh para que AMBOS compases quepan 100% sin recortar ni 1 línea de TAB */
+body.gv-mobile-playing.gv-layout-page {
+    overflow: hidden !important;
+    height: 100dvh;
 }
 
+body.gv-mobile-playing.gv-layout-page .app-shell {
+    height: 100dvh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden !important;
+}
+
+body.gv-mobile-playing.gv-layout-page #free-playback-bar {
+    flex: 0 0 auto;
+    margin-bottom: 0.25rem !important;
+}
+
+body.gv-mobile-playing.gv-layout-page #app-content,
+body.gv-mobile-playing.gv-layout-page #dashboard-main-col,
+body.gv-mobile-playing.gv-layout-page #repertoire-view,
+body.gv-mobile-playing.gv-layout-page #song-studio-section {
+    flex: 1 1 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+}
+
+body.gv-mobile-playing.gv-layout-page #song-live-fretboard {
+    flex: 0 0 auto;
+}
+
+body.gv-mobile-playing.gv-layout-page #song-score-container {
+    flex: 1 1 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    padding-top: 0 !important;
+}
+
+body.gv-mobile-playing.gv-layout-page .gv-score-systems {
+    flex: 1 1 0;
+    min-height: 0;
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 0.25rem !important;
+}
+
+body.gv-mobile-playing.gv-layout-page .gv-measure-card {
+    flex: 1 1 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+body.gv-mobile-playing.gv-layout-page .gv-measure-svg {
+    flex: 1 1 0;
+    min-height: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding-bottom: 2px !important;
+    overflow: hidden !important;
+}
+
+body.gv-mobile-playing.gv-layout-page .gv-measure-svg svg {
+    max-height: 100% !important;
+    max-width: 100% !important;
+    width: auto !important;
+    height: 100% !important;
+}
 
 /* Modo Horizontal (Landscape) en Celular y Tablet: 2 compases lado a lado tipo Atril profesional! */
 @media (orientation: landscape) and (max-height: 560px) {
-    body.gv-mobile-playing .gv-score-systems {
-        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    body.gv-mobile-playing.gv-layout-page .gv-score-systems {
+        flex-direction: row !important;
         gap: 0 !important;
     }
 
     body.gv-mobile-playing #song-live-fretboard svg {
-        max-height: 82px !important;
-    }
-
-    body.gv-mobile-playing .gv-measure-svg svg {
-        max-height: 46dvh !important;
+        max-height: 78px !important;
     }
 }

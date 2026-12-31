@@ -191,6 +191,7 @@ function setMobilePlayFullscreen(active) {
     const isSmall = typeof window !== 'undefined' && window.innerWidth < 1024;
     const on = Boolean(active && isSmall);
     document.body.classList.toggle('gv-mobile-playing', on);
+    document.body.classList.toggle('gv-layout-page', gvState.scoreLayout === 'page');
     if (on) {
         window.scrollTo({ top: 0, behavior: 'instant' in window ? 'instant' : 'auto' });
     }
@@ -1016,11 +1017,13 @@ function renderRepertoireView() {
 
     root.querySelector('#layout-page-btn')?.addEventListener('click', () => {
         gvState.scoreLayout = 'page';
+        document.body.classList.add('gv-layout-page');
         try { localStorage.setItem('gvScoreLayout', 'page'); } catch (_) {}
         renderRepertoireView();
     });
     root.querySelector('#layout-list-btn')?.addEventListener('click', () => {
         gvState.scoreLayout = 'list';
+        document.body.classList.remove('gv-layout-page');
         try { localStorage.setItem('gvScoreLayout', 'list'); } catch (_) {}
         renderRepertoireView();
     });
