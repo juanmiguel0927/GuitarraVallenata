@@ -13,7 +13,10 @@ const gvState = {
     scoreLayout: (() => { try { return localStorage.getItem('gvScoreLayout') || 'page'; } catch (_) { return 'page'; } })(), // 'page' (sin scroll vertical) | 'list'
     showFretboard: (() => { try { const v = localStorage.getItem('gvShowFretboard'); return v === null ? true : v === 'true'; } catch (_) { return true; } })(),
     pinFretboard: (() => { try { return localStorage.getItem('gvPinFretboard') === 'true'; } catch (_) { return false; } })(),
-    syncPercussion: false,   // Caja + Guacharaca synced with score playback
+    syncBajo: true,          // Bajo adaptado a la armonía del tema/XML
+    syncMarcante: false,     // Guitarra marcante adaptada a la armonía
+    syncCaja: false,         // Caja vallenata sincronizada
+    syncGuacha: false,       // Guacharaca sincronizada
     loopAutoRamp: false,     // +5% speed every 2 loop passes
     loopPassCount: 0,
     atrilMode: false,        // Fullscreen stand mode for mobile/desktop
@@ -270,6 +273,7 @@ function playSongFromMeasure(startBarIdx = gvState.activeMeasureIdx) {
             : buildSongPlaybackSequence(mainTrack.measures, loopStart, loopEnd);
 
         let seqPos = Math.max(0, playSeq.indexOf(Math.max(loopStart, Math.min(loopEnd, startBarIdx))));
+        let lastChordSym = song.key || 'C';
         const bpm = getEffectiveSongBpm(song);
 
         const scheduleMeasure = () => {
@@ -288,9 +292,18 @@ function playSongFromMeasure(startBarIdx = gvState.activeMeasureIdx) {
             const beatsInBar = (m.b || 4) * (4 / (m.bt || 4));
             const barMs = beatsInBar * secPerBeat * 1000;
 
-            // Optional synced Vallenato Caja & Guacharaca percussion
-            if (gvState.syncPercussion && typeof scheduleSyncedVallenatoPercussion === 'function') {
-                scheduleSyncedVallenatoPercussion(song.aire || 'paseo', barMs);
+            // Harmonic accompaniment adapted to the song / XML chords (Bajo + Marcante + Caja + Guacharaca)
+            const chordSym = typeof inferMeasureChordSymbol === 'function'
+                ? inferMeasureChordSymbol(m, song.key, lastChordSym, gvState.transpose)
+                : (song.key || 'C');
+            lastChordSym = chordSym;
+            if (typeof scheduleSyncedSongAccompaniment === 'function') {
+                scheduleSyncedSongAccompaniment(song.aire || 'paseo', barMs, chordSym, {
+                    useMarcante: gvState.syncMarcante,
+                    useBajo: gvState.syncBajo,
+                    useCaja: gvState.syncCaja,
+                    useGuacha: gvState.syncGuacha
+                });
             }
 
             // Schedule visual beat counter
@@ -298,7 +311,7 @@ function playSongFromMeasure(startBarIdx = gvState.activeMeasureIdx) {
             for (let b = 0; b < numBeats; b++) {
                 setTimeout(() => {
                     if (!gvSongPlaying) return;
-                    updateVisualBeatCounter(b + 1, numBeats, `${song.title} · c.${m.n}`);
+                    updateVisualBeatCounter(b + 1, numBeats, `${song.title} · c.${m.n} (${formatChordDisplay(chordSym, window.gvNamingMode)})`);
                 }, b * (barMs / numBeats));
             }
 
@@ -617,17 +630,23 @@ function renderRepertoireView() {
                     <button id="song-step-prev" type="button" class="btn btn-secondary btn-compact" title="Nota anterior">←</button>
                     <button id="song-step-next" type="button" class="btn btn-secondary btn-compact" title="Nota siguiente">→</button>
                     <button id="song-atril-btn" type="button" class="btn btn-secondary btn-compact ${gvState.atrilMode ? 'active-toggle' : ''}" title="Modo Atril pantalla completa">${gvState.atrilMode ? '✕ Salir Atril' : '⛶ Modo Atril'}</button>
-                    <button id="song-pdf-btn" type="button" class="btn btn-secondary btn-compact">📄 PDF</button>
                 </div>
             </div>
 
-            <!-- Controles de Vista, Transposición, Capo, Percusión y Bucle A-B -->
+            <!-- Controles de Vista, Acompañamiento Armónico (Bajo, Marcante, Caja, Guach.), Tonalidad y Bucle -->
             <div class="flex flex-wrap items-center justify-between gap-2.5 text-xs">
                 <div class="flex flex-wrap items-center gap-1.5">
                     ${[['both', '🎼 Partitura + TAB'], ['tab', '🎸 Solo TAB'], ['staff', '🎵 Solo Partitura']].map(([m, lbl]) => `
                         <button type="button" data-view-mode="${m}" class="pill-toggle-btn ${gvState.viewMode === m ? 'active' : ''}">${lbl}</button>
                     `).join('')}
-                    <button id="song-sync-perc-btn" type="button" class="pill-toggle-btn ${gvState.syncPercussion ? 'active' : ''}" title="Activar Caja y Guacharaca sincronizadas con el tema">🥁 Caja y Guach.</button>
+                </div>
+
+                <div class="flex flex-wrap items-center gap-1.5">
+                    <span class="font-semibold theme-muted">Acompañar:</span>
+                    <button id="song-sync-bajo" type="button" class="pill-toggle-btn ${gvState.syncBajo ? 'active' : ''}" title="Bajo vallenato adaptado automáticamente a la armonía del tema/XML">🎸 Bajo</button>
+                    <button id="song-sync-marcante" type="button" class="pill-toggle-btn ${gvState.syncMarcante ? 'active' : ''}" title="Guitarra marcante adaptada a la armonía del tema/XML">🎸 Marcante</button>
+                    <button id="song-sync-caja" type="button" class="pill-toggle-btn ${gvState.syncCaja ? 'active' : ''}" title="Caja vallenata real sincronizada">🥁 Caja</button>
+                    <button id="song-sync-guacha" type="button" class="pill-toggle-btn ${gvState.syncGuacha ? 'active' : ''}" title="Guacharaca real sincronizada">🪵 Guach.</button>
                 </div>
 
                 <div class="flex flex-wrap items-center gap-1.5">
@@ -796,11 +815,10 @@ function renderRepertoireView() {
         document.body.classList.toggle('gv-atril-mode', gvState.atrilMode);
         renderRepertoireView();
     });
-    root.querySelector('#song-pdf-btn')?.addEventListener('click', () => exportCurrentSongToPdf(song, gvState.selectedTrackIdx, gvState.transpose, gvState.capo));
-    root.querySelector('#song-sync-perc-btn')?.addEventListener('click', () => {
-        gvState.syncPercussion = !gvState.syncPercussion;
-        renderRepertoireView();
-    });
+    root.querySelector('#song-sync-bajo')?.addEventListener('click', () => { gvState.syncBajo = !gvState.syncBajo; renderRepertoireView(); });
+    root.querySelector('#song-sync-marcante')?.addEventListener('click', () => { gvState.syncMarcante = !gvState.syncMarcante; renderRepertoireView(); });
+    root.querySelector('#song-sync-caja')?.addEventListener('click', () => { gvState.syncCaja = !gvState.syncCaja; renderRepertoireView(); });
+    root.querySelector('#song-sync-guacha')?.addEventListener('click', () => { gvState.syncGuacha = !gvState.syncGuacha; renderRepertoireView(); });
     root.querySelector('#song-capo-select')?.addEventListener('change', e => {
         gvState.capo = parseInt(e.target.value, 10) || 0;
         renderRepertoireView();

@@ -11,7 +11,6 @@
     <script src="lib/tailwind.min.js"></script>
     <script src="lib/Tone.js"></script>
     <script src="lib/vexflow.js"></script>
-    <script src="lib/jspdf.umd.min.js"></script>
     <link rel="stylesheet" href="css/styles.css">
 </head>
 <body>
@@ -45,7 +44,6 @@
                 <button id="header-analytics-btn" class="btn btn-secondary btn-compact desktop-header-extra">📊 Progreso y DOFA</button>
                 <button id="tutorial-btn" class="btn btn-secondary btn-compact desktop-header-extra">📖 Guía</button>
                 <button id="glossary-btn" class="btn btn-secondary btn-compact desktop-header-extra">📚 Glosario</button>
-                <button id="print-pdf-btn" class="btn btn-secondary btn-compact desktop-header-extra" title="Descargar partitura en PDF">📄 Descargar PDF</button>
                 <button id="desktop-fullscreen-btn" class="btn btn-secondary btn-compact hidden lg:inline-flex" title="Activar o salir de pantalla completa">⛶ Pantalla Completa</button>
                 <button id="beat-counter-toggle-btn" class="btn btn-secondary btn-compact active-toggle desktop-header-extra" title="Mostrar u ocultar conteo visual de tiempos">⏱️ Conteo</button>
                 <div class="desktop-header-extra inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border theme-border bg-amber-500/5 text-xs" title="Volumen general (hasta 200 % para equipos móviles)">
@@ -137,7 +135,6 @@
                     <button type="button" data-proxy-click="header-analytics-btn" class="btn btn-secondary btn-compact w-full">📊 Progreso y DOFA</button>
                     <button type="button" data-proxy-click="tutorial-btn" class="btn btn-secondary btn-compact w-full">📖 Guía</button>
                     <button type="button" data-proxy-click="glossary-btn" class="btn btn-secondary btn-compact w-full">📚 Glosario</button>
-                    <button type="button" data-proxy-click="print-pdf-btn" class="btn btn-secondary btn-compact w-full">📄 Descargar PDF</button>
                     <button type="button" data-proxy-click="beat-counter-toggle-btn" class="btn btn-secondary btn-compact w-full">⏱️ Conteo Visual</button>
                 </div>
                 <div class="flex items-center justify-between gap-2 p-2.5 rounded-lg border theme-border bg-amber-500/5">
@@ -217,7 +214,35 @@
                         <div class="flex flex-wrap items-center gap-1.5">
                             <button type="button" class="pill-toggle-btn active" data-backing-layer="chords">🎸 Marcante</button>
                             <button type="button" class="pill-toggle-btn active" data-backing-layer="bass">🎸 Bajo</button>
-                            <button type="button" class="pill-toggle-btn active" data-backing-layer="drums">🥁 Caja y Guach.</button>
+                            <button type="button" class="pill-toggle-btn active" data-backing-layer="caja">🥁 Caja</button>
+                            <button type="button" class="pill-toggle-btn active" data-backing-layer="guacha">🪵 Guach.</button>
+                        </div>
+
+                        <!-- Mezclador / Faders de Volumen Individual por Instrumento -->
+                        <div class="pt-2 space-y-2 border-t theme-border text-xs">
+                            <div class="font-bold theme-heading">🎚️ Mezclador de Volumen</div>
+                            <div class="space-y-1.5">
+                                <div class="flex items-center gap-2">
+                                    <span class="w-20 font-semibold theme-muted truncate">🎸 Marcante</span>
+                                    <input type="range" id="vol-slider-marcante" data-inst-vol="marcante" min="0" max="150" step="5" value="100" class="flex-1 h-1.5 accent-amber-500 cursor-pointer">
+                                    <span id="vol-lbl-marcante" class="font-mono font-bold theme-heading w-9 text-right">100%</span>
+                                </div>
+                                <div class="flex items-center gap-2">
+                                    <span class="w-20 font-semibold theme-muted truncate">🎸 Bajo</span>
+                                    <input type="range" id="vol-slider-bajo" data-inst-vol="bajo" min="0" max="150" step="5" value="100" class="flex-1 h-1.5 accent-amber-500 cursor-pointer">
+                                    <span id="vol-lbl-bajo" class="font-mono font-bold theme-heading w-9 text-right">100%</span>
+                                </div>
+                                <div class="flex items-center gap-2">
+                                    <span class="w-20 font-semibold theme-muted truncate">🥁 Caja</span>
+                                    <input type="range" id="vol-slider-caja" data-inst-vol="caja" min="0" max="150" step="5" value="100" class="flex-1 h-1.5 accent-amber-500 cursor-pointer">
+                                    <span id="vol-lbl-caja" class="font-mono font-bold theme-heading w-9 text-right">100%</span>
+                                </div>
+                                <div class="flex items-center gap-2">
+                                    <span class="w-20 font-semibold theme-muted truncate">🪵 Guacha.</span>
+                                    <input type="range" id="vol-slider-guacha" data-inst-vol="guacha" min="0" max="150" step="5" value="100" class="flex-1 h-1.5 accent-amber-500 cursor-pointer">
+                                    <span id="vol-lbl-guacha" class="font-mono font-bold theme-heading w-9 text-right">100%</span>
+                                </div>
+                            </div>
                         </div>
                     </div>
                 </div>
@@ -279,7 +304,7 @@
                         <span class="inline-block px-2.5 py-0.5 rounded-full text-[11px] font-bold border theme-border theme-muted">Exploración total</span>
                         <h3 class="text-lg font-bold theme-heading">🎸 Práctica Libre</h3>
                         <p class="text-xs theme-muted leading-relaxed">
-                            Explora el <strong>Repertorio Vallenato</strong> con partitura + tablatura exacta de Guitar Pro, <strong>soporte multi-pista</strong>, transposición, bucle A–B, <strong>4 Aires Vallenatos</strong>, diccionario de acordes, escalas en terceras y sextas, exportación a PDF y entrenamiento auditivo.
+                            Explora el <strong>Repertorio Vallenato</strong> con partitura + tablatura exacta de Guitar Pro, <strong>soporte multi-pista</strong>, transposición, bucle A–B, <strong>4 Aires Vallenatos</strong> con mezclador de volumen, diccionario de acordes, escalas en terceras y sextas y entrenamiento auditivo.
                         </p>
                     </div>
                     <button type="button" id="welcome-start-free-btn" class="btn btn-secondary w-full text-sm py-2.5">Entrar en Modo Libre</button>

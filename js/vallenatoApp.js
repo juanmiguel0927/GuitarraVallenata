@@ -151,10 +151,6 @@ async function initGvApp() {
     document.getElementById('header-analytics-btn')?.addEventListener('click', openGvAnalyticsModal);
     document.getElementById('glossary-btn')?.addEventListener('click', openGvGlossaryModal);
     document.getElementById('tutorial-btn')?.addEventListener('click', openGvTutorialModal);
-    document.getElementById('print-pdf-btn')?.addEventListener('click', () => {
-        const song = getActiveSong();
-        if (song) exportCurrentSongToPdf(song, gvState.selectedTrackIdx, gvState.transpose);
-    });
     document.getElementById('desktop-fullscreen-btn')?.addEventListener('click', () => {
         if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
         else document.exitFullscreen?.().catch(() => {});
@@ -248,6 +244,16 @@ async function initGvApp() {
             const layer = btn.dataset.backingLayer;
             gvBackingLayers[layer] = !gvBackingLayers[layer];
             btn.classList.toggle('active', gvBackingLayers[layer]);
+        });
+    });
+
+    // Individual Instrument Volume Faders (Marcante, Bajo, Caja, Guacharaca)
+    ['marcante', 'bajo', 'caja', 'guacha'].forEach(inst => {
+        if (typeof gvMixerVols !== 'undefined' && typeof setGvInstrumentVolume === 'function') {
+            setGvInstrumentVolume(inst, gvMixerVols[inst] ?? 100);
+        }
+        document.getElementById(`vol-slider-${inst}`)?.addEventListener('input', e => {
+            if (typeof setGvInstrumentVolume === 'function') setGvInstrumentVolume(inst, e.target.value);
         });
     });
 

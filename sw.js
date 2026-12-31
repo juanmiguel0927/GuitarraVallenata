@@ -1,4 +1,4 @@
-const CACHE_NAME = 'guitarra-vallenata-v7';
+const CACHE_NAME = 'guitarra-vallenata-v8';
 const LOCAL_ASSETS = [
     './',
     './index.html',
@@ -10,7 +10,6 @@ const LOCAL_ASSETS = [
     './lib/tailwind.min.js',
     './lib/Tone.js',
     './lib/vexflow.js',
-    './lib/jspdf.umd.min.js',
     './js/temasData.js',
     './js/songStorage.js',
     './js/xmlParser.js',

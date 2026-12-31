@@ -33,7 +33,30 @@ let gvBackingLoopId = null;
 let gvBackingStep = 0;
 let gvBackingAire = 'paseo';
 let gvBackingChords = ['F', 'C7', 'C7', 'F'];
-let gvBackingLayers = { chords: true, bass: true, drums: true };
+let gvBackingLayers = { chords: true, bass: true, caja: true, guacha: true };
+let gvMixerVols = (() => {
+    const def = { marcante: 100, bajo: 100, caja: 100, guacha: 100 };
+    try {
+        const saved = JSON.parse(localStorage.getItem('gvMixerVols') || 'null');
+        if (saved && typeof saved === 'object') return { ...def, ...saved };
+    } catch (_) {}
+    return def;
+})();
+
+function setGvInstrumentVolume(inst, pct) {
+    const clamped = Math.max(0, Math.min(150, Math.round(Number(pct) || 0)));
+    gvMixerVols[inst] = clamped;
+    try { localStorage.setItem('gvMixerVols', JSON.stringify(gvMixerVols)); } catch (_) {}
+    const lbl = document.getElementById(`vol-lbl-${inst}`);
+    if (lbl) lbl.textContent = `${clamped}%`;
+    const sl = document.getElementById(`vol-slider-${inst}`);
+    if (sl && String(sl.value) !== String(clamped)) sl.value = String(clamped);
+    return clamped;
+}
+
+function getInstGain(inst) {
+    return (gvMixerVols[inst] ?? 100) / 100;
+}
 
 let gvSongPlaying = false;
 let gvSongTimerId = null;
@@ -400,7 +423,7 @@ function playPercussionPad(padType) {
     });
 }
 
-function triggerAirePercussionStep(aireId, step, now, scale = 1.0) {
+function triggerAirePercussionStep(aireId, step, now, scale = 1.0, useCaja = true, useGuacha = true) {
     const cLow = pickRealSample(['cajaLow1', 'cajaLow2']);
     const cMid = pickRealSample(['cajaMid1', 'cajaMid2']);
     const cSlap = pickRealSample(['cajaSlap1', 'cajaSlap2']);
@@ -409,36 +432,142 @@ function triggerAirePercussionStep(aireId, step, now, scale = 1.0) {
     const gShort = pickRealSample(['guaShort1', 'guaShort2']);
     const gTaca = pickRealSample(['guaTaca1', 'guaTaca2', 'guaTaca3']);
 
+    const cGain = useCaja ? scale * getInstGain('caja') : 0;
+    const gGain = useGuacha ? scale * getInstGain('guacha') : 0;
+
     if (aireId === 'merengue') {
-        // 6/8 Merengue Vallenato (1-2-3, 4-5-6)
-        if (step === 0) { triggerAudioBuffer(cLow, now, 0.85 * scale); triggerAudioBuffer(gMed, now, 0.56 * scale); }
-        if (step === 1) { triggerAudioBuffer(gTaca, now, 0.36 * scale); }
-        if (step === 2) { triggerAudioBuffer(cMid, now, 0.62 * scale); triggerAudioBuffer(gShort, now, 0.44 * scale); }
-        if (step === 3) { triggerAudioBuffer(cSlap, now, 0.82 * scale); triggerAudioBuffer(gMed, now, 0.55 * scale); }
-        if (step === 4) { triggerAudioBuffer(cLow, now, 0.55 * scale); triggerAudioBuffer(gTaca, now, 0.36 * scale); }
-        if (step === 5) { triggerAudioBuffer(gShort, now, 0.48 * scale); }
+        if (step === 0) { if (cGain > 0) triggerAudioBuffer(cLow, now, 0.85 * cGain); if (gGain > 0) triggerAudioBuffer(gMed, now, 0.56 * gGain); }
+        if (step === 1) { if (gGain > 0) triggerAudioBuffer(gTaca, now, 0.36 * gGain); }
+        if (step === 2) { if (cGain > 0) triggerAudioBuffer(cMid, now, 0.62 * cGain); if (gGain > 0) triggerAudioBuffer(gShort, now, 0.44 * gGain); }
+        if (step === 3) { if (cGain > 0) triggerAudioBuffer(cSlap, now, 0.82 * cGain); if (gGain > 0) triggerAudioBuffer(gMed, now, 0.55 * gGain); }
+        if (step === 4) { if (cGain > 0) triggerAudioBuffer(cLow, now, 0.55 * cGain); if (gGain > 0) triggerAudioBuffer(gTaca, now, 0.36 * gGain); }
+        if (step === 5) { if (gGain > 0) triggerAudioBuffer(gShort, now, 0.48 * gGain); }
     } else if (aireId === 'son') {
-        // 2/4 Son Vallenato (cadencioso con arrastre largo de guacharaca)
-        if (step === 0) { triggerAudioBuffer(cLow, now, 0.90 * scale); triggerAudioBuffer(gLong || gMed, now, 0.52 * scale); }
-        if (step === 1) { triggerAudioBuffer(gTaca, now, 0.35 * scale); }
-        if (step === 2) { triggerAudioBuffer(cSlap, now, 0.78 * scale); triggerAudioBuffer(gMed, now, 0.52 * scale); }
-        if (step === 3) { triggerAudioBuffer(cMid, now, 0.65 * scale); triggerAudioBuffer(gShort, now, 0.42 * scale); }
+        if (step === 0) { if (cGain > 0) triggerAudioBuffer(cLow, now, 0.90 * cGain); if (gGain > 0) triggerAudioBuffer(gLong || gMed, now, 0.52 * gGain); }
+        if (step === 1) { if (gGain > 0) triggerAudioBuffer(gTaca, now, 0.35 * gGain); }
+        if (step === 2) { if (cGain > 0) triggerAudioBuffer(cSlap, now, 0.78 * cGain); if (gGain > 0) triggerAudioBuffer(gMed, now, 0.52 * gGain); }
+        if (step === 3) { if (cGain > 0) triggerAudioBuffer(cMid, now, 0.65 * cGain); if (gGain > 0) triggerAudioBuffer(gShort, now, 0.42 * gGain); }
     } else if (aireId === 'puya') {
-        // 4/4 Puya Vallenata (rápida y percusiva)
-        if (step === 0 || step === 4) { triggerAudioBuffer(cLow, now, 0.85 * scale); triggerAudioBuffer(gMed, now, 0.52 * scale); }
-        if (step === 1 || step === 5) { triggerAudioBuffer(gTaca, now, 0.40 * scale); }
-        if (step === 2 || step === 6) { triggerAudioBuffer(cSlap, now, 0.86 * scale); triggerAudioBuffer(gShort, now, 0.48 * scale); }
-        if (step === 3 || step === 7) { triggerAudioBuffer(cMid, now, 0.65 * scale); triggerAudioBuffer(gTaca, now, 0.42 * scale); }
+        if (step === 0 || step === 4) { if (cGain > 0) triggerAudioBuffer(cLow, now, 0.85 * cGain); if (gGain > 0) triggerAudioBuffer(gMed, now, 0.52 * gGain); }
+        if (step === 1 || step === 5) { if (gGain > 0) triggerAudioBuffer(gTaca, now, 0.40 * gGain); }
+        if (step === 2 || step === 6) { if (cGain > 0) triggerAudioBuffer(cSlap, now, 0.86 * cGain); if (gGain > 0) triggerAudioBuffer(gShort, now, 0.48 * gGain); }
+        if (step === 3 || step === 7) { if (cGain > 0) triggerAudioBuffer(cMid, now, 0.65 * cGain); if (gGain > 0) triggerAudioBuffer(gTaca, now, 0.42 * gGain); }
     } else {
-        // 4/4 Paseo Vallenato auténtico (Fondeao en 1 y 2&, Quemao en 2 y 4, Guacharaca taca-taca-raspeo)
-        if (step === 0) { triggerAudioBuffer(cLow, now, 0.86 * scale); triggerAudioBuffer(gLong || gMed, now, 0.52 * scale); }
-        if (step === 1) { triggerAudioBuffer(gTaca, now, 0.35 * scale); }
-        if (step === 2) { triggerAudioBuffer(cSlap, now, 0.78 * scale); triggerAudioBuffer(gMed, now, 0.48 * scale); }
-        if (step === 3) { triggerAudioBuffer(cLow, now, 0.64 * scale); triggerAudioBuffer(gTaca, now, 0.34 * scale); }
-        if (step === 4) { triggerAudioBuffer(cMid, now, 0.72 * scale); triggerAudioBuffer(gMed, now, 0.52 * scale); }
-        if (step === 5) { triggerAudioBuffer(gTaca, now, 0.36 * scale); }
-        if (step === 6) { triggerAudioBuffer(cSlap, now, 0.82 * scale); triggerAudioBuffer(gShort, now, 0.48 * scale); }
-        if (step === 7) { triggerAudioBuffer(cMid, now, 0.46 * scale); triggerAudioBuffer(gTaca, now, 0.38 * scale); }
+        // Paseo 4/4
+        if (step === 0) { if (cGain > 0) triggerAudioBuffer(cLow, now, 0.86 * cGain); if (gGain > 0) triggerAudioBuffer(gLong || gMed, now, 0.52 * gGain); }
+        if (step === 1) { if (gGain > 0) triggerAudioBuffer(gTaca, now, 0.35 * gGain); }
+        if (step === 2) { if (cGain > 0) triggerAudioBuffer(cSlap, now, 0.78 * cGain); if (gGain > 0) triggerAudioBuffer(gMed, now, 0.48 * gGain); }
+        if (step === 3) { if (cGain > 0) triggerAudioBuffer(cLow, now, 0.64 * cGain); if (gGain > 0) triggerAudioBuffer(gTaca, now, 0.34 * gGain); }
+        if (step === 4) { if (cGain > 0) triggerAudioBuffer(cMid, now, 0.72 * cGain); if (gGain > 0) triggerAudioBuffer(gMed, now, 0.52 * gGain); }
+        if (step === 5) { if (gGain > 0) triggerAudioBuffer(gTaca, now, 0.36 * gGain); }
+        if (step === 6) { if (cGain > 0) triggerAudioBuffer(cSlap, now, 0.82 * cGain); if (gGain > 0) triggerAudioBuffer(gShort, now, 0.48 * gGain); }
+        if (step === 7) { if (cGain > 0) triggerAudioBuffer(cMid, now, 0.46 * cGain); if (gGain > 0) triggerAudioBuffer(gTaca, now, 0.38 * gGain); }
+    }
+}
+
+/**
+ * Infers the best Vallenato chord symbol for a measure (uses explicit XML <harmony> if present,
+ * or analyzes the measure's notes against diatonic & secondary-dominant chords of the song's key!).
+ */
+function inferMeasureChordSymbol(measure, songKey = 'C', prevChord = null, transpose = 0) {
+    const preferFlat = ['F', 'Bb', 'Eb', 'Ab', 'Db', 'Dm', 'Gm', 'Cm'].includes(songKey);
+    if (measure && measure.ch && measure.ch.length) {
+        return transposeChordSymbol(measure.ch[0].symbol, transpose, preferFlat);
+    }
+    const notes = (measure && measure.ev) ? measure.ev.filter(n => !n.r && typeof n.m === 'number') : [];
+    const baseRoot = keyToSemitone(songKey);
+    const isMinorKey = /m$/.test(songKey || '');
+    const names = preferFlat ? FLAT_NAMES : SHARP_NAMES;
+
+    if (!notes.length) {
+        return prevChord || transposeChordSymbol(songKey || 'C', transpose, preferFlat);
+    }
+
+    // Candidate chords in Vallenato harmony (I, ii, iii, IV, V7, vi + secondary dominants V7/vi, V7/IV, V7/ii)
+    const templates = isMinorKey
+        ? [
+            { off: 0, q: 'm', pcs: [0, 3, 7], w: 1.2 },
+            { off: 5, q: 'm', pcs: [0, 3, 7], w: 1.1 },
+            { off: 7, q: '7', pcs: [0, 4, 7, 10], w: 1.2 },
+            { off: 3, q: '', pcs: [0, 4, 7], w: 1.0 },
+            { off: 8, q: '', pcs: [0, 4, 7], w: 1.0 },
+            { off: 10, q: '', pcs: [0, 4, 7], w: 0.95 }
+        ]
+        : [
+            { off: 0, q: '', pcs: [0, 4, 7], w: 1.25 },
+            { off: 5, q: '', pcs: [0, 4, 7], w: 1.15 },
+            { off: 7, q: '7', pcs: [0, 4, 7, 10], w: 1.20 },
+            { off: 9, q: 'm', pcs: [0, 3, 7], w: 1.10 },
+            { off: 2, q: 'm', pcs: [0, 3, 7], w: 1.05 },
+            { off: 4, q: '7', pcs: [0, 4, 7, 10], w: 1.02 }, // V7/vi (e.g. A7 in F)
+            { off: 2, q: '7', pcs: [0, 4, 7, 10], w: 0.98 }, // V7/V
+            { off: 4, q: 'm', pcs: [0, 3, 7], w: 0.95 }
+        ];
+
+    const pitchWeights = new Map();
+    notes.forEach(n => {
+        const pc = ((n.m % 12) + 12) % 12;
+        const durW = Math.max(0.25, n.d || 0.5) * (n.t === 0 ? 1.4 : 1.0);
+        pitchWeights.set(pc, (pitchWeights.get(pc) || 0) + durW);
+    });
+
+    let bestSym = songKey || 'C';
+    let bestScore = -1;
+    templates.forEach(tpl => {
+        const rootPc = (baseRoot + tpl.off) % 12;
+        const chordPcs = new Set(tpl.pcs.map(iv => (rootPc + iv) % 12));
+        let score = 0;
+        pitchWeights.forEach((wt, pc) => {
+            if (pc === rootPc) score += wt * 1.5;
+            else if (chordPcs.has(pc)) score += wt * 1.0;
+            else score -= wt * 0.35;
+        });
+        score *= tpl.w;
+        if (score > bestScore) {
+            bestScore = score;
+            bestSym = `${names[rootPc]}${tpl.q}`;
+        }
+    });
+
+    return transposeChordSymbol(bestSym, transpose, preferFlat);
+}
+
+function triggerAireAccompanimentStep(aireId, step, stepsPerBar, voicing, now, opts = {}) {
+    const { useMarcante = true, useBajo = true, useCaja = true, useGuacha = true, scale = 1.0 } = opts;
+
+    if (useCaja || useGuacha) {
+        triggerAirePercussionStep(aireId, step, now, scale, useCaja, useGuacha);
+    }
+
+    const bGain = useBajo ? scale * getInstGain('bajo') : 0;
+    if (bGain > 0) {
+        if (step === 0) {
+            playWarmBassNote(voicing.bass, 0.50, 0.85 * bGain);
+        } else if ((stepsPerBar === 8 && (step === 3 || step === 4))
+            || (stepsPerBar === 6 && step === 4)
+            || (stepsPerBar === 4 && step === 3)) {
+            playWarmBassNote(step === 3 && stepsPerBar === 8 ? voicing.bass : voicing.fifth, 0.34, 0.72 * bGain);
+        }
+    }
+
+    const mGain = useMarcante ? scale * getInstGain('marcante') : 0;
+    if (mGain > 0) {
+        if (stepsPerBar === 8) {
+            if (step === 1 || step === 3 || step === 7) {
+                playGuitarChordMidis(voicing.chord, 0.28, 0.012, 'up', 0.44 * mGain);
+            } else if (step === 5) {
+                playGuitarChordMidis(voicing.chord, 0.32, 0.014, 'down', 0.46 * mGain);
+            } else if ((step === 2 || step === 6) && gvPercBuffers) {
+                triggerAudioBuffer(gvPercBuffers.chancleteo, now, 0.46 * mGain);
+            }
+        } else if (stepsPerBar === 6) {
+            if (step === 1) playGuitarChordMidis(voicing.chord, 0.26, 0.012, 'down', 0.44 * mGain);
+            if (step === 2 || step === 5) playGuitarChordMidis(voicing.chord, 0.22, 0.011, 'up', 0.38 * mGain);
+            if (step === 3 && gvPercBuffers) triggerAudioBuffer(gvPercBuffers.chancleteo, now, 0.48 * mGain);
+        } else {
+            if (step === 1) playGuitarChordMidis(voicing.chord, 0.34, 0.016, 'down', 0.46 * mGain);
+            if (step === 2 && gvPercBuffers) triggerAudioBuffer(gvPercBuffers.chancleteo, now, 0.44 * mGain);
+        }
     }
 }
 
@@ -538,38 +667,13 @@ function startGvBackingTrack(aireId = gvBackingAire, chords = null, bpmOverride 
             const voicing = chordSymbolToMidis(chordSym);
             const now = gvAudioCtx ? gvAudioCtx.currentTime : 0;
 
-            if (gvBackingLayers.drums) {
-                triggerAirePercussionStep(gvBackingAire, stepInBar, now, 1.0);
-            }
-
-            if (gvBackingLayers.bass) {
-                if (stepInBar === 0) {
-                    playWarmBassNote(voicing.bass, 0.50, 0.85);
-                } else if ((stepsPerBar === 8 && (stepInBar === 3 || stepInBar === 4))
-                    || (stepsPerBar === 6 && stepInBar === 4)
-                    || (stepsPerBar === 4 && stepInBar === 3)) {
-                    playWarmBassNote(stepInBar === 3 && stepsPerBar === 8 ? voicing.bass : voicing.fifth, 0.34, 0.72);
-                }
-            }
-
-            if (gvBackingLayers.chords) {
-                if (stepsPerBar === 8) {
-                    if (stepInBar === 1 || stepInBar === 3 || stepInBar === 7) {
-                        playGuitarChordMidis(voicing.chord, 0.30, 0.012, 'up', 0.45);
-                    } else if (stepInBar === 5) {
-                        playGuitarChordMidis(voicing.chord, 0.34, 0.014, 'down', 0.48);
-                    } else if ((stepInBar === 2 || stepInBar === 6) && gvPercBuffers) {
-                        triggerAudioBuffer(gvPercBuffers.chancleteo, now, 0.48);
-                    }
-                } else if (stepsPerBar === 6) {
-                    if (stepInBar === 1) playGuitarChordMidis(voicing.chord, 0.28, 0.012, 'down', 0.46);
-                    if (stepInBar === 2 || stepInBar === 5) playGuitarChordMidis(voicing.chord, 0.24, 0.011, 'up', 0.40);
-                    if (stepInBar === 3 && gvPercBuffers) triggerAudioBuffer(gvPercBuffers.chancleteo, now, 0.50);
-                } else {
-                    if (stepInBar === 1) playGuitarChordMidis(voicing.chord, 0.36, 0.016, 'down', 0.48);
-                    if (stepInBar === 2 && gvPercBuffers) triggerAudioBuffer(gvPercBuffers.chancleteo, now, 0.46);
-                }
-            }
+            triggerAireAccompanimentStep(gvBackingAire, stepInBar, stepsPerBar, voicing, now, {
+                useMarcante: gvBackingLayers.chords,
+                useBajo: gvBackingLayers.bass,
+                useCaja: gvBackingLayers.caja,
+                useGuacha: gvBackingLayers.guacha,
+                scale: 1.0
+            });
 
             const beatDisplay = gvBackingAire === 'merengue' ? (stepInBar + 1) : Math.floor(stepInBar / 2) + 1;
             updateVisualBeatCounter(beatDisplay, beatsPerBar, `${aire.short} · ${formatChordDisplay(chordSym, window.gvNamingMode || 'american')}`);
@@ -602,14 +706,24 @@ function toggleGvBackingTrack(aireId, chords) {
     else startGvBackingTrack(aireId || gvBackingAire, chords);
 }
 
-function scheduleSyncedVallenatoPercussion(aireId, barMs) {
+function scheduleSyncedSongAccompaniment(aireId, barMs, chordSymbol, layers = {}) {
     if (!gvAudioCtx) return;
+    const { useMarcante = false, useBajo = false, useCaja = false, useGuacha = false } = layers;
+    if (!useMarcante && !useBajo && !useCaja && !useGuacha) return;
+
     const steps = aireId === 'merengue' ? 6 : aireId === 'son' ? 4 : 8;
     const stepMs = barMs / steps;
+    const voicing = chordSymbolToMidis(chordSymbol || 'C');
     for (let s = 0; s < steps; s++) {
         setTimeout(() => {
             if (!gvSongPlaying || !gvAudioCtx) return;
-            triggerAirePercussionStep(aireId, s, gvAudioCtx.currentTime, 0.68);
+            triggerAireAccompanimentStep(aireId, s, steps, voicing, gvAudioCtx.currentTime, {
+                useMarcante,
+                useBajo,
+                useCaja,
+                useGuacha,
+                scale: 0.78
+            });
         }, s * stepMs);
     }
 }
